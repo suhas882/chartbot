@@ -9,6 +9,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const demoSeatRoutes = {"ai-summit-2027-bengaluru":[1,1],"ai-summit-2027-hyderabad":[1,2],"neon-nights-jazz-mumbai":[2,3],"cyber-defense-expo-delhi":[3,4],"world-symphony-gala-chennai":[4,5],"culinary-wine-expo-goa":[5,6]};
   const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+  // The seat and payment pages hide the chat, so questions asked there continue on the chat page.
+  const onChatPage = location.pathname === "/", NEXT_QUESTION = "chartbot-next-question";
+
   function isNearLatest() { return conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 96; }
   function updateScrollControl() { scrollLatestBtn.classList.toggle("hidden", messages.childElementCount < 2 || isNearLatest()); }
   function scrollConversationToLatest() { requestAnimationFrame(() => { conversation.scrollTo({ top: conversation.scrollHeight, behavior: "smooth" }); updateScrollControl(); }); }
@@ -63,6 +66,10 @@ document.addEventListener("DOMContentLoaded", () => {
       for (const step of data.steps) { const item = document.createElement("span"); item.textContent = `✓ ${step}`; steps.append(item); }
       main.insertBefore(steps, main.querySelector(".message-body"));
     }
+    if (/^\/payment\?order=[\w-]+$/.test(data.redirect || "")) {
+      const link = document.createElement("a"); link.className = "pay-link"; link.href = data.redirect; link.textContent = "Continue to payment →"; main.append(link);
+      const epoch = chatEpoch; setTimeout(() => { if (epoch === chatEpoch) location.assign(data.redirect); }, 2500);
+    }
     for (const action of data.actions_proposed || []) main.append(approvalCard(action));
     scrollConversationToLatest();
   }
@@ -89,6 +96,7 @@ document.addEventListener("DOMContentLoaded", () => {
     card.append(title, detail, buttons, status); return card;
   }
   function newChat() {
+    if (!onChatPage) return location.assign("/");
     const oldConversationId = conversationId;
     conversationId = createConversationId();
     chatEpoch++;
@@ -103,6 +111,7 @@ document.addEventListener("DOMContentLoaded", () => {
   input.addEventListener("keydown", event => { if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();form.requestSubmit();} });
   form.addEventListener("submit", async event => {
     event.preventDefault(); const question=input.value.trim(); if(!question||send.disabled)return;
+    if (!onChatPage) { sessionStorage.setItem(NEXT_QUESTION, question); return location.assign("/"); }
     const requestEpoch = chatEpoch, requestController = new AbortController(); activeRequest = requestController;
     welcome.classList.add("hidden"); addMessage("user",question); input.value="";input.style.height="auto";send.disabled=true;
     const pending=addMessage("bot","",true);
@@ -117,21 +126,7 @@ document.addEventListener("DOMContentLoaded", () => {
   async function fetchHealth(){try{const res=await fetch("/api/health");if(!res.ok)throw 0;const data=await res.json();const ai=data.agent||{},ollama=data.llm_engine?.ollama_available;statusTitle.textContent=ai.model_connected?`${ai.provider} agent ready`:ollama?"Ollama connected":"Event data ready";modelLabel.textContent=ai.model_connected?`${ai.provider} · ${ai.model}`:ollama?data.llm_engine.active_model:"built-in answers";$("modelTag").textContent=ai.cloud?"CLOUD AI":ai.model_connected||ollama?"LOCAL AI":"BUILT-IN";}catch{statusTitle.textContent="Waiting for local service";}}
   async function fetchEvents(){eventList.innerHTML='<div class="side-loading">Loading events…</div>';try{const res=await fetch("/api/events");if(!res.ok)throw 0;const rows=await res.json();const grouped=new Map();for(const event of rows){const key=event.name||event.event_name;if(!key)continue;if(!grouped.has(key))grouped.set(key,{name:key,category:event.category||"Live event",cities:[]});const item=grouped.get(key);if(event.city&&!item.cities.includes(event.city))item.cities.push(event.city);}eventList.replaceChildren();[...grouped.values()].slice(0,8).forEach(event=>{const button=document.createElement("button");button.className="event-link";button.type="button";const title=document.createElement("span");title.className="event-name";title.textContent=event.name;const meta=document.createElement("span");meta.className="event-meta";meta.textContent=[event.category,event.cities.join(" · ")||"India"].join(" · ");button.append(title,meta);button.addEventListener("click",()=>{input.value=`Tell me about ${event.name}: dates, venue, tickets, and booking link`;form.requestSubmit();});eventList.append(button);});if(!eventList.childElementCount)eventList.innerHTML='<div class="side-loading">No events to show yet</div>';}catch{eventList.innerHTML='<div class="side-loading">Events will appear when the service is ready</div>';}}
   $("refreshEventsBtn").addEventListener("click",fetchEvents);$("menuBtn").addEventListener("click",()=>sidebar.classList.toggle("open"));
-  async function loadSeatPage() {
-    const params = new URLSearchParams(location.search);
-    const eventId = Number(params.get("event_id")), scheduleId = Number(params.get("schedule_id"));
-    if (!eventId || !scheduleId) return;
-    $("welcomeHero").classList.add("hidden"); $("messagesList").classList.add("hidden"); $("conversation").classList.add("hidden"); $("seatPage").classList.remove("hidden"); $("composer-area")?.classList.add("hidden"); document.querySelector(".composer-area").classList.add("hidden");
-    try {
-      const response = await fetch(`/api/seats-page?event_id=${eventId}&schedule_id=${scheduleId}`);
-      const data = await response.json(); if (!response.ok) throw new Error(data.detail || "Could not load this event.");
-      const e = data.event; $("seatEventName").textContent = e.name; $("seatEventMeta").textContent = `${e.venue_name} · ${e.city}, ${e.state} · ${e.event_date} · ${e.start_time}–${e.end_time}`;
-      const ticketOptions = $("ticketOptions"); ticketOptions.replaceChildren();
-      for (const ticket of data.tickets) { const card = document.createElement("article"); card.className = "ticket-option"; const name=document.createElement("strong");name.textContent=ticket.tier_name;const price=document.createElement("b");price.textContent=new Intl.NumberFormat("en-IN",{style:"currency",currency:ticket.currency||"INR",maximumFractionDigits:0}).format(ticket.price);const avail=document.createElement("span");avail.className="availability-tag";avail.textContent=ticket.tickets_available>0?`${ticket.tickets_available} available`:"Sold out";const perks=document.createElement("p");perks.textContent=ticket.perks||"Event admission";card.append(name,price,avail,perks);ticketOptions.append(card); }
-      const sections = new Map(); for(const seat of data.seats){ if(!sections.has(seat.section))sections.set(seat.section,[]);sections.get(seat.section).push(seat); }
-      const sectionRoot=$("seatSections");sectionRoot.replaceChildren();for(const [section,seats] of sections){const group=document.createElement("div");group.className="seat-section";const heading=document.createElement("div");heading.className="seat-section-heading";const title=document.createElement("strong");title.textContent=section;const count=document.createElement("span");count.textContent=`${seats.length} seats`;heading.append(title,count);const list=document.createElement("div");list.className="seat-code-list";for(const seat of seats){const chip=document.createElement("span");chip.className="seat-code"+(seat.is_accessible?" accessible":"");chip.textContent=seat.seat_code;chip.title=`${seat.row_num}, seat ${seat.seat_number}${seat.is_accessible?" · Accessible":""}`;list.append(chip);}group.append(heading,list);sectionRoot.append(group);}
-      if(!data.tickets.length)ticketOptions.innerHTML="<p>No ticket tiers are listed for this session.</p>";if(!data.seats.length)sectionRoot.innerHTML="<p>Seat details are not available for this session.</p>";
-    } catch(error) { $("seatEventName").textContent="Seats couldn’t be loaded";$("seatEventMeta").textContent=error.message||"Try again from the event chat."; }
-  }
-  fetchHealth();fetchEvents();loadSeatPage();setInterval(fetchHealth,30000);
+  const nextQuestion = onChatPage && sessionStorage.getItem(NEXT_QUESTION);
+  if (nextQuestion) { sessionStorage.removeItem(NEXT_QUESTION); input.value = nextQuestion; form.requestSubmit(); }
+  fetchHealth();fetchEvents();setInterval(fetchHealth,30000);
 });

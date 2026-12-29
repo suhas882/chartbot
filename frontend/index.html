@@ -5,7 +5,7 @@
   <meta name="theme-color" content="#f8f7f4"><title>Chartbot — Event discovery</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=9">
+  <link rel="stylesheet" href="/static/style.css?v=10">
 </head>
 <body>
 <div class="app-shell">
@@ -17,7 +17,7 @@
     <div class="starter-list">
       <button class="starter-link" data-query="What events are coming up?"><span class="starter-icon coral">◷</span><span>Coming up</span></button>
       <button class="starter-link" data-query="I have ₹5,000 for 2 people. Compare Mumbai and Chennai and pick the best option"><span class="starter-icon violet">♫</span><span>Plan within a budget</span></button>
-      <button class="starter-link" data-query="Reserve 2 VIP tickets for Neon Nights"><span class="starter-icon amber">▣</span><span>Reserve VIP tickets</span></button>
+      <button class="starter-link" data-query="Book the best 2 seats for Neon Nights"><span class="starter-icon amber">▣</span><span>Book the best seats</span></button>
       <button class="starter-link" data-query="Plan 3 events for 2 people within ₹25,000"><span class="starter-icon coral">✳</span><span>Plan several events</span></button>
       <button class="starter-link" data-query="Show seat codes for World Symphony Gala"><span class="starter-icon green">⌖</span><span>Seat codes</span></button>
     </div>
@@ -36,7 +36,7 @@
         <div class="prompt-grid">
           <button class="prompt-card" data-query="What events are coming up?"><span class="prompt-glyph coral">◷</span><span>What’s coming up?</span><b>↗</b></button>
           <button class="prompt-card" data-query="I have ₹5,000 for 2 people. Compare Mumbai and Chennai and pick the best option"><span class="prompt-glyph violet">♫</span><span>₹5,000 for 2: Mumbai or Chennai?</span><b>↗</b></button>
-          <button class="prompt-card" data-query="Reserve 2 VIP tickets for Neon Nights"><span class="prompt-glyph amber">▣</span><span>Reserve 2 VIP tickets</span><b>↗</b></button>
+          <button class="prompt-card" data-query="Book the best 2 seats for Neon Nights"><span class="prompt-glyph amber">▣</span><span>Book the best 2 seats</span><b>↗</b></button>
           <button class="prompt-card" data-query="Show seat codes for World Symphony Gala"><span class="prompt-glyph green">⌖</span><span>Explore seat details</span><b>↗</b></button>
         </div>
         <div class="welcome-foot"><span class="mini-shield">✓</span> Grounded in event data <span class="foot-divider">·</span> Locations across India</div>
@@ -44,12 +44,23 @@
       <div class="messages-list" id="messagesList" aria-live="polite"></div>
     </section>
     <section class="seat-page hidden" id="seatPage">
-      <div class="seat-page-top"><a class="back-link" href="/">← <span>Back to Chartbot</span></a><span class="seat-demo-tag">DEMO SEAT VIEW</span></div>
+      <div class="seat-page-top"><a class="back-link" href="/">← <span>Back to Chartbot</span></a><span class="seat-demo-tag">DEMO BOOKING</span></div>
       <div class="seat-page-heading"><div class="welcome-kicker"><span class="sparkle">✳</span> EVENT TICKETS</div><h1 id="seatEventName">Choose your seats.</h1><p id="seatEventMeta" class="welcome-copy">Loading event details…</p></div>
-      <div class="seat-page-grid"><div class="ticket-panel"><div class="panel-heading"><div><strong>Ticket options</strong><small>Availability from the live demo database</small></div></div><div id="ticketOptions" class="ticket-options"></div></div><div class="seat-panel"><div class="panel-heading"><div><strong>Seat details</strong><small>Seat codes and accessible seating</small></div></div><div id="seatSections" class="seat-sections"></div></div></div>
-    </section>    <button class="scroll-latest hidden" id="scrollLatestBtn" type="button" aria-label="Scroll to latest reply">↓ <span>Latest reply</span></button>
+      <div class="seat-page-grid"><div class="ticket-panel"><div class="panel-heading"><div><strong>Ticket options</strong><small>Availability from the live demo database</small></div></div><div id="ticketOptions" class="ticket-options"></div></div><div class="seat-panel"><div class="panel-heading"><div><strong>Choose your seats</strong><small>Tap a seat to select it. Green seats are wheelchair accessible</small></div></div><div id="seatSections" class="seat-sections"></div></div></div>
+      <div class="seat-bar hidden" id="seatBar" role="region" aria-label="Your selection"><div><strong id="seatBarTotal"></strong><small id="seatBarSeats"></small></div><button class="pay-btn" id="toPaymentBtn" type="button">Continue to payment</button><p class="booking-error" id="seatError" role="alert"></p></div>
+    </section>
+    <section class="seat-page hidden" id="paymentPage">
+      <div class="seat-page-top"><a class="back-link" id="changeSeats" href="/">← <span>Back to Chartbot</span></a><span class="seat-demo-tag">DEMO PAYMENT</span></div>
+      <div class="seat-page-heading"><div class="welcome-kicker"><span class="sparkle">✳</span> <span id="payKicker">CHECKOUT</span></div><h1 id="payTitle">Loading your order…</h1><p id="payIntro" class="welcome-copy"></p></div>
+      <div class="seat-page-grid hidden" id="payGrid"><div class="ticket-panel"><div class="panel-heading"><div><strong>Your order</strong><small id="payEvent"></small></div></div><div id="payLines" class="ticket-options"></div><div class="pay-total"><span>Total</span><strong id="payTotal"></strong></div></div>
+      <form class="seat-panel" id="payForm"><div class="panel-heading"><div><strong>How would you like to pay?</strong><small>Demo only: no money is taken, and we never ask for card or bank details</small></div></div>
+        <label class="pay-method"><input type="radio" name="method" value="upi" checked><span>UPI</span></label><label class="pay-method"><input type="radio" name="method" value="card"><span>Card</span></label><label class="pay-method"><input type="radio" name="method" value="netbanking"><span>Net banking</span></label>
+        <button class="pay-btn" id="payBtn" type="submit">Pay</button><p class="booking-error" id="payError" role="alert"></p></form></div>
+    </section>
+    <button class="scroll-latest hidden" id="scrollLatestBtn" type="button" aria-label="Scroll to latest reply">↓ <span>Latest reply</span></button>
     <footer class="composer-area"><form id="chatForm" class="composer"><textarea id="userInput" rows="1" placeholder="Ask about events, tickets, seats, or venues…" aria-label="Chat message" required></textarea><button class="send-btn" id="sendBtn" type="submit" aria-label="Send message"><svg viewBox="0 0 24 24"><path d="M4.5 12 20 4l-5.5 16-2.8-6.2L4.5 12Z"/><path d="m11.7 13.8 4-4"/></svg></button></form><div class="composer-meta"><span><kbd>Enter</kbd> to send <span class="meta-dot">·</span> <kbd>Shift + Enter</kbd> for a new line</span><span>Powered by <b id="activeModel">Ollama · Llama</b></span></div></footer>
   </main>
 </div>
-<script src="/static/app.js?v=9"></script>
+<script src="/static/app.js?v=10"></script>
+<script src="/static/booking.js?v=10"></script>
 </body></html>

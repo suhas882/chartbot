@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import (
     BASE_DIR, RAW_DOCS_DIR, CHROMA_DIR, REPORTS_DIR,
@@ -22,7 +22,8 @@ from app.core.cloud_llm import ToolCallingClient
 from app.core.db_security import DatabaseSecurityEngine
 from app.core.event_db import DB_PATH
 from app.core.auth import require_admin
-from app.core.reservations import apply_holds
+from app.core import checkout
+from app.core.reservations import MAX_QUANTITY, apply_holds
 from app.core.files import safe_document_path
 from init_event_db import ensure_india_demo_database
 
@@ -54,7 +55,7 @@ app.add_middleware(
 @app.middleware("http")
 async def add_no_cache_headers(request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/static") or request.url.path == "/":
+    if request.url.path.startswith("/static") or request.url.path in {"/", "/seats", "/payment"}:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -76,6 +77,19 @@ class ConfirmRequest(BaseModel):
     ticket_id: str
     conversation_id: UUID
     action: Literal["approve", "reject"]
+
+class CheckoutItem(BaseModel):
+    tier_id: int
+    quantity: int = Field(ge=1, le=MAX_QUANTITY)
+    seats: List[str] = Field(default_factory=list, max_length=MAX_QUANTITY)
+
+class CheckoutRequest(BaseModel):
+    schedule_id: int
+    items: List[CheckoutItem] = Field(min_length=1, max_length=MAX_QUANTITY)
+    replaces: Optional[UUID] = None  # the visitor's earlier unpaid order
+
+class PayRequest(BaseModel):
+    method: Literal["upi", "card", "netbanking"]
 
 class CreateEventRequest(BaseModel):
     name: str
@@ -195,7 +209,42 @@ def get_seats_page(event_id: int, schedule_id: int) -> Dict[str, Any]:
             FROM seats WHERE schedule_id = {schedule_id}
             ORDER BY section, seat_number LIMIT 250"""
     ).get("data", [])
-    return {"event": event[0], "tickets": tickets, "seats": seats}
+    taken = checkout.taken_seats(schedule_id)
+    for seat in seats:
+        seat["taken"] = seat["seat_code"] in taken
+    return {"event": event[0], "tickets": tickets, "seats": seats, "max_tickets": MAX_QUANTITY}
+
+@app.post("/api/checkout")
+def create_checkout(request: CheckoutRequest) -> Dict[str, Any]:
+    """Hold the chosen seats and return the order for the demo payment page."""
+    try:
+        return checkout.create_order(
+            request.schedule_id, [item.model_dump() for item in request.items], replaces=str(request.replaces or ""))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+@app.get("/api/checkout/{token}")
+def get_checkout(token: UUID) -> Dict[str, Any]:
+    order = checkout.get_order(str(token))
+    if order is None:
+        raise HTTPException(status_code=404, detail="This order was not found.")
+    return order
+
+@app.post("/api/checkout/{token}/pay")
+def pay_checkout(token: UUID, request: PayRequest) -> Dict[str, Any]:
+    """Demo payment. Only the chosen method is recorded: there are no card or bank details to send."""
+    order = checkout.pay_order(str(token), request.method)
+    if order is None:
+        raise HTTPException(status_code=404, detail="This order was not found.")
+    if order["status"] != "paid":
+        raise HTTPException(status_code=410, detail="Your 30-minute seat hold has ended. Please choose your seats again.")
+    return order
+
+@app.post("/api/checkout/{token}/release")
+def release_checkout(token: UUID) -> Dict[str, str]:
+    checkout.release_order(str(token))
+    return {"status": "RELEASED"}
+
 @app.get("/api/seats")
 def list_seats() -> List[Dict[str, Any]]:
     """Returns public seat codes for the demo events (whitelisted columns only)."""
@@ -406,8 +455,9 @@ if not FRONTEND_DIR.exists():
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 @app.get("/seats")
-def serve_seats_page():
-    """Serve the local demo ticket and seat details view."""
+@app.get("/payment")
+def serve_booking_page():
+    """Serve the seat selection and demo payment views."""
     return FileResponse(FRONTEND_DIR / "index.html")
 @app.get("/")
 def serve_index():

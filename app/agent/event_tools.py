@@ -3,10 +3,10 @@
 import json
 import re
 from itertools import combinations
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from app.agent.permissions import gatekeeper
-from app.core import reservations
+from app.core import checkout, reservations
 from app.core.db_security import DatabaseSecurityEngine
 from app.core.event_db import DB_PATH, EventDatabaseEngine
 
@@ -53,6 +53,14 @@ TOOL_SCHEMAS = [
             "Ask the user to approve a demo ticket hold. Call it once per ticket type. This does not reserve anything: the user must press Approve.",
             {"tier_id": {"type": "integer", "description": "tier_id returned by get_ticket_options."},
              "quantity": {"type": "integer"}}, ["tier_id", "quantity"]),
+    _schema("book_best_seats",
+            "Pick the best free seats, hold them and take the user straight to the payment page. Use it only when the user asks "
+            "to book, buy or pay for tickets, or to pick the best seats for them.",
+            {"event": EVENT, "city": CITY, "quantity": {"type": "integer", "description": "Number of seats."},
+             "tier_id": {"type": "integer", "description": "Only if the user chose a ticket type. Leave out to get the best type."},
+             "budget": {"type": "number", "description": "Total budget in rupees, if the user gave one."},
+             "accessible": {"type": "boolean", "description": "True only if the user needs wheelchair accessible seats."}},
+            ["event", "quantity"]),
     _schema("list_my_reservations", "List the demo holds made in this conversation.", {}),
     _schema("propose_cancellation",
             "Ask the user to approve cancelling one of their demo holds. The user must press Approve.",
@@ -70,6 +78,7 @@ class EventTools:
         self._conversation_id = conversation_id
         self.steps: List[str] = []
         self.proposals: List[Dict[str, Any]] = []
+        self.order: Optional[Dict[str, Any]] = None  # set once seats are held for payment
         self._tools: Dict[str, Callable[..., Dict[str, Any]]] = {
             "search_events": self.search_events,
             "get_ticket_options": self.get_ticket_options,
@@ -77,6 +86,7 @@ class EventTools:
             "get_seats": self.get_seats,
             "search_documents": self.search_documents,
             "propose_reservation": self.propose_reservation,
+            "book_best_seats": self.book_best_seats,
             "list_my_reservations": self.list_my_reservations,
             "propose_cancellation": self.propose_cancellation,
         }
@@ -228,6 +238,24 @@ class EventTools:
         self._propose("create_demo_reservation", {"tier_id": quote["tier_id"], "quantity": quote["quantity"]}, quote["summary"])
         self.steps.append("Prepared a reservation for your approval")
         return {"status": "WAITING_FOR_USER_APPROVAL", "summary": quote["summary"], "total": quote["total"]}
+
+    def book_best_seats(self, quantity: int, event: str = "", city: str = "", tier_id: int = None,
+                        budget: float = None, accessible: bool = False) -> Dict[str, Any]:
+        if self.order:
+            raise ValueError("Seats are already waiting for payment in this reply.")
+        if not event and not city and tier_id is None:
+            raise ValueError("Which event would you like seats for?")
+        tiers = self._match(event, city)
+        if tier_id is not None:
+            tiers = [t for t in tiers if t["tier_id"] == int(tier_id)]
+            if not tiers:
+                raise ValueError("That ticket type does not belong to this event.")
+        chosen = checkout.best_seats(tiers, int(quantity), None if budget is None else float(budget), accessible)
+        schedule_id = next(t["schedule_id"] for t in tiers if t["tier_id"] == chosen["tier_id"])
+        self.order = checkout.create_order(schedule_id, [chosen], owner=self._conversation_id)
+        self.steps.append(f"Picked the best seats for {self.order['event']}" if chosen["seats"] else f"Picked tickets for {self.order['event']}")
+        self.steps.append("Opened the payment page")
+        return {"status": "WAITING_FOR_PAYMENT", "lines": self.order["lines"], "total": self.order["total"]}
 
     def propose_cancellation(self, reference: str) -> Dict[str, Any]:
         holds = reservations.list_holds(self._conversation_id)

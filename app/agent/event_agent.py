@@ -34,7 +34,8 @@ SYSTEM_PROMPT = """You are Chartbot, an assistant for a demo catalogue of events
 - Quote prices and totals exactly as the tools return them. Do not work out new amounts yourself.
 - For "this weekend", "in March" and similar, turn the words into date_from and date_to.
 - Never recommend or reserve events marked ended, or tickets where can_reserve is false.
-- Only call propose_reservation when the user asks to book, reserve or hold tickets, and you know the ticket type and quantity. If either is unclear, ask.
+- When the user asks to book or buy tickets, or to pick the best seats for them, call book_best_seats. It opens the payment page. Pass tier_id only if they chose a ticket type. If the event or the number of seats is unclear, ask. Questions about how to book, or which seats are good, are not requests to book.
+- Only call propose_reservation when the user asks to reserve or hold tickets without paying, and you know the ticket type and quantity. If either is unclear, ask.
 - To cancel, find the reference with list_my_reservations, then call propose_cancellation.
 - A proposal is not a reservation. Say the request is ready and ask the user to press Approve below. Never say a hold or cancellation is placed, sent, confirmed or done before that, and never say tickets are reserved unless list_my_reservations shows it.
 - These are free 30-minute demo holds. No payment is taken.
@@ -66,6 +67,10 @@ def _unsupported_prices(reply: str, evidence: List[str]) -> List[str]:
 PAIR = re.compile(
     r"\b(?:my \w+ and (?:i|me)|(?:me|i) and my \w+|both of us|us both|the two of us|a couple|as a couple)\b"
 )
+BEST_SEATS = re.compile(
+    r"\b(?:book|buy|purchase|reserve|hold|get|select|pick|choose|find|give)\b.*\bbest\b(?:\s+\w+){0,3}?\s+(?:seats?|tickets?)\b")
+BUY = re.compile(rf"\b(?:book|buy|purchase|pay for)\b|{BEST_SEATS.pattern}")
+RESERVE = re.compile(r"\b(?:reserve|hold)\b")
 CATEGORIES = {
     "music": ["music", "concert", "gig"],
     "technology": ["technology", "tech", "conference"],
@@ -153,9 +158,20 @@ class EventAgent:
             "status": "SUCCESS", "intent": "AGENT", "response": text, "steps": tools.steps,
             "actions_proposed": tools.proposals, "engine": engine,
         }
+        if tools.order:
+            result["redirect"] = f"/payment?order={tools.order['token']}"
         if notice:
             result["notice"] = notice
         return result
+
+    @staticmethod
+    def _order_answer(order: Dict[str, Any]) -> str:
+        """Written here and not by the model, so the seats and total are always exact."""
+        line = order["lines"][0]
+        seats = f"\n- **Seats:** {', '.join(line['seats'])}" if line["seats"] else ""
+        return (f"I picked these for **{order['event']}**, {order['city']}, {order['date']}:\n\n"
+                f"- **Ticket:** {line['quantity']} × {line['ticket']}{seats}\n- **Total:** ₹{order['total']:,.0f}\n\n"
+                "They’re held for 30 minutes. Taking you to the demo payment page…")
 
     # ---- Model-driven loop ----
 
@@ -204,6 +220,10 @@ class EventAgent:
                 content = json.dumps(output, ensure_ascii=False)
                 evidence.append(content)
                 messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": content})
+            if tools.order:
+                text = self._order_answer(tools.order)
+                self._remember(conversation_id, history, clean, text)
+                return self._result(text, tools, f"{client.provider} · {client.model}")
         raise ModelUnavailable("no answer within the step or time limit", "took too long to answer")
 
     def _remember(self, conversation_id: str, history: List[Dict[str, str]], question: str, answer: str) -> None:
@@ -223,11 +243,11 @@ class EventAgent:
             if re.search(r"\bcancel\b", text) and re.search(r"\bdemo-|\b(?:reservation|booking|hold|ticket|it|them)s?\b", text):
                 answer = self._plan_cancellation(text, tools)
             elif pending and (choice := self._pick_offer(text, conversation_id)):
-                answer = self._propose_answer(tools, choice, pending)
+                answer = self._finish(tools, choice, pending, self._offers[conversation_id]["pay"])
                 self._offers.pop(conversation_id, None)
             elif re.search(r"\bmy (?:reservation|booking|hold|ticket)s?\b", text):
                 answer = self._plan_my_reservations(tools)
-            elif re.search(r"\b(?:book|reserve|hold)\b", text) and not mentions(text, ["link", "url", "how to", "how do"]):
+            elif (BUY.search(text) or RESERVE.search(text)) and not mentions(text, ["link", "url", "how to", "how do"]):
                 answer = self._plan_reservation(text, conversation_id, tools)
             else:
                 answer = self._plan_several(text, tools) or self._plan_budget(text, conversation_id, tools)
@@ -258,8 +278,8 @@ class EventAgent:
         tools.propose_cancellation(holds[0]["reference"])
         return f"I can cancel **{holds[0]['reference']}** ({holds[0]['summary']}).\n\nPress **Approve** to cancel it, or **Reject** to keep it."
 
-    def _offer(self, conversation_id: str, options: List[Dict[str, Any]], people: int, choosing_for: int = 0) -> None:
-        self._offers[conversation_id] = {"options": options, "people": people, "choosing_for": choosing_for}
+    def _offer(self, conversation_id: str, options: List[Dict[str, Any]], people: int, choosing_for: int = 0, pay: bool = False) -> None:
+        self._offers[conversation_id] = {"options": options, "people": people, "choosing_for": choosing_for, "pay": pay}
         self._offers.move_to_end(conversation_id)
         while len(self._offers) > MAX_CONVERSATIONS:
             self._offers.popitem(last=False)
@@ -283,6 +303,13 @@ class EventAgent:
             return options[0]
         return None
 
+    def _finish(self, tools: EventTools, option: Dict[str, Any], quantity: int, pay: bool) -> str:
+        """Go to payment, or ask for approval of a hold."""
+        if not pay:
+            return self._propose_answer(tools, option, quantity)
+        tools.book_best_seats(quantity, tier_id=option["tier_id"])
+        return self._order_answer(tools.order)
+
     @staticmethod
     def _propose_answer(tools: EventTools, option: Dict[str, Any], quantity: int) -> str:
         tools.propose_reservation(option["tier_id"], quantity)
@@ -295,18 +322,19 @@ class EventAgent:
 
     def _plan_reservation(self, text: str, conversation_id: str, tools: EventTools) -> Optional[str]:
         # In "that one" or "the VIP one", "one" points at a choice and is not a quantity.
-        text = re.sub(r"\b(?!(?:book|reserve|hold|for|just|only)\b)(\w+) one\b", r"\1", text)
-        amount = re.search(rf"\b(?:book|reserve|hold)\b(?:\s+\w+)?\s+{NUMBER}\b", text) or re.search(
-            rf"\b{NUMBER}\s+(?:\w+\s+){{0,3}}(?:tickets?|passes|seats?)\b", text)
+        text = re.sub(r"\b(?!(?:book|buy|reserve|hold|for|just|only)\b)(\w+) one\b", r"\1", text)
+        pay, wants_best = bool(BUY.search(text)), bool(BEST_SEATS.search(text))
+        amount = re.search(rf"\b(?:book|buy|reserve|hold)\b(?:\s+\w+)?\s+{NUMBER}\b", text) or re.search(
+            rf"\b{NUMBER}\s+(?:\w+\s+){{0,3}}(?:tickets?|passes|seats?|people|persons?|adults|friends|of us)\b", text)
         named_event, cities = self.router.event_db.find_event_name(text), self._cities(text)
         if not named_event and not cities:
             choice = self._pick_offer(text, conversation_id)
             if choice:
                 people = 2 if PAIR.search(text) else self._offers[conversation_id]["people"]
-                return self._propose_answer(tools, choice, _number(amount.group(1)) if amount else people)
-        if not amount:
-            return None
-        quantity = _number(amount.group(1))
+                return self._finish(tools, choice, _number(amount.group(1)) if amount else people, pay)
+        if not amount and not PAIR.search(text):
+            return "How many seats would you like? For example: “Book the best 2 seats for Neon Nights”." if pay else None
+        quantity = _number(amount.group(1)) if amount else 2
         event = named_event or self.router.current_event(conversation_id)
         if not event and not cities:
             return "Which event would you like tickets for?"
@@ -316,10 +344,15 @@ class EventAgent:
         scored = [(len(words & (set(re.findall(r"[a-z]+", o["ticket"].lower())) - event_words)), o) for o in options]
         best = max(score for score, _ in scored)
         matches = [o for score, o in scored if score == best] if best else options
+        if wants_best and len(matches) != 1:
+            money = self._budget_and_people(text)
+            tools.book_best_seats(quantity, event=event or "", city=cities[0] if cities else "", budget=money[0] if money else None,
+                                  accessible=mentions(text, ["wheelchair", "accessible"]))
+            return self._order_answer(tools.order)
         if len(matches) != 1:
-            self._offer(conversation_id, matches, quantity, choosing_for=quantity)
+            self._offer(conversation_id, matches, quantity, choosing_for=quantity, pay=pay)
             return "Which ticket would you like?\n\n" + "\n".join(self._option_line(o) for o in matches)
-        return self._propose_answer(tools, matches[0], quantity)
+        return self._finish(tools, matches[0], quantity, pay)
 
     @staticmethod
     def _budget_and_people(text: str) -> Optional[Tuple[int, int]]:

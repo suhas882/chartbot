@@ -160,6 +160,11 @@ compare prices against a budget, plan several events on one budget, look up seat
 - *"Reserve the first one."* It remembers the options it last showed.
 - *"Show my reservations."* / *"Cancel DEMO-0001."*
 
+- *"Book the best 2 seats for Neon Nights."* It picks the best free seats together and opens the payment page.
+
+On the seat page, choose up to 10 seats and press **Continue to payment**. Seats are held for 30 minutes while you pay.
+The payment page is a demo: no money is taken, and it never asks for card or bank details. Demo bookings are released after 24 hours.
+
 Demo holds last 30 minutes, take no payment, and are stored in `data/reservations.db`.
 
 **Connect a model** by setting one key on the server (never commit it):

@@ -108,3 +108,7 @@ def test_each_city_gets_its_own_booking_link(ask):
 
 def test_music_events_only(ask):
     assert cities(ask("Which music events are there?")) == {"Mumbai", "Chennai"}
+
+
+def test_short_event_name(ask):
+    assert cities(ask("Tell me about the AI Summit")) == {"Bengaluru", "Hyderabad"}

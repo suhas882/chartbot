@@ -140,7 +140,7 @@ def test_planner_budget(question):
 
 @pytest.mark.parametrize("question, expected", [
     ("Reserve 2 VIP tickets for Neon Nights", "2 × VIP Front Row Lounge"),
-    ("Book two general lawn tickets for Neon Nights", "2 × General Lawn Admission"),
+    ("Reserve two general lawn tickets for Neon Nights", "2 × General Lawn Admission"),
     ("Reserve 2 General Lawn Admission tickets for Neon Nights Music & Jazz Festival", "2 × General Lawn"),
 ])
 def test_planner_reservation(question, expected):
@@ -294,7 +294,7 @@ def test_planner_plan_respects_the_month():
 
 # ---- Follow-ups without a model ----
 
-@pytest.mark.parametrize("follow_up", ["Reserve the first one", "Book it", "Reserve the cheapest", "Reserve that one"])
+@pytest.mark.parametrize("follow_up", ["Reserve the first one", "Reserve it", "Reserve the cheapest", "Reserve that one"])
 def test_reserving_from_the_last_budget_answer(follow_up):
     agent, _ = make_agent()
     agent.respond("I have ₹5,000 for 2 people. Compare Mumbai and Chennai", "c")
@@ -304,7 +304,7 @@ def test_reserving_from_the_last_budget_answer(follow_up):
 
 def test_answering_which_ticket():
     agent, _ = make_agent()
-    agent.respond("Book 2 tickets for Neon Nights", "c")
+    agent.respond("Reserve 2 tickets for Neon Nights", "c")
     assert "2 × VIP Front Row" in agent.respond("the VIP one", "c")["actions_proposed"][0]["description"]
     assert "actions_proposed" not in agent.respond("What events are upcoming?", "c")
 

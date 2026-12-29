@@ -211,7 +211,7 @@ class EventDatabaseEngine:
             if normalized and normalized in q:
                 ranked.append((100 + len(normalized), name))
                 continue
-            tokens = {token for token in normalized.split() if len(token) >= 3 and token not in skip}
+            tokens = {token for token in normalized.split() if (len(token) >= 3 or token == "ai") and token not in skip}
             matched = tokens & q_tokens
             if len(matched) >= 2 or any(len(token) >= 7 for token in matched):
                 ranked.append((len(matched), name))
