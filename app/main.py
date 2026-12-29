@@ -118,6 +118,7 @@ def get_health() -> Dict[str, Any]:
             "model_connected": agent.client is not None,
             "provider": agent.client.provider if agent.client else None,
             "model": agent.client.model if agent.client else None,
+            "recent_errors": agent.last_errors,
             "cloud": bool(agent.client and agent.client.is_cloud)
         },
         "llm_engine": {
@@ -279,12 +280,14 @@ def confirm_action_endpoint(request: ConfirmRequest) -> Dict[str, Any]:
     if request.action == "reject":
         if not gatekeeper.reject_ticket(ticket.ticket_id):
             raise HTTPException(status_code=409, detail="That request has expired or was already answered.")
+        agent.record_outcome(ticket.conversation_id, f"Rejected, so nothing was changed: {ticket.description}")
         return {"status": "REJECTED", "message": "OK, nothing was changed."}
     if not gatekeeper.approve_ticket(ticket.ticket_id):
         raise HTTPException(status_code=409, detail="That request has expired or was already answered.")
     result = gatekeeper.execute_ticket(ticket.ticket_id, vector_store)
     if result["status"] != "SUCCESS":
         raise HTTPException(status_code=409, detail=result["message"])
+    agent.record_outcome(ticket.conversation_id, result["message"])
     return {"status": "APPROVED", "message": result["message"]}
 
 @app.get("/api/documents")

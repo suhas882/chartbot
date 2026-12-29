@@ -166,12 +166,13 @@ Demo holds last 30 minutes, take no payment, and are stored in `data/reservation
 
 | Variable | Purpose |
 | :--- | :--- |
-| `GROQ_API_KEY` | Use Groq. Model: `GROQ_MODEL`, default `openai/gpt-oss-120b` |
-| `GEMINI_API_KEY` | Use Gemini. Model: `GEMINI_MODEL`, default `gemini-helium`, with `GEMINI_BACKUP_MODEL` (default `gemini-3.8-flash`) if it fails. `GEMINI_THINKING` sets the thinking level, default `low` |
+| `GROQ_API_KEY` | Use Groq. Recommended: about 1 second per reply. Model: `GROQ_MODEL`, default `openai/gpt-oss-120b`, with `GROQ_BACKUP_MODEL` (default `openai/gpt-oss-20b`) for busy moments |
+| `GEMINI_API_KEY` | Use Gemini. Model: `GEMINI_MODEL`, default `gemini-3.5-flash-lite`, with `GEMINI_BACKUP_MODEL` (default `gemini-3.6-flash`) if it fails. `GEMINI_THINKING` sets the thinking level, default `low` |
 | `AGENT_PROVIDER` | `auto` (default), `groq`, `gemini` or `ollama`. With both keys set, `auto` uses Groq first and Gemini as backup |
 | `ADMIN_API_KEY` | Unlocks event creation, document upload/delete and admin approvals through the `X-Admin-Key` header. These are disabled when it is not set. |
 
 With a cloud key, chat messages are sent to that provider after emails, phone numbers and similar details are removed.
+If a model is slow or fails, the built-in answers take over and that model is skipped for up to a minute; `/api/health` shows the cause.
 Without a key, a small built-in planner still handles budgets and reservations, and keyword matching answers the rest.
 
 ---

@@ -104,3 +104,7 @@ def test_general_question_is_not_tied_to_the_last_event():
 def test_each_city_gets_its_own_booking_link(ask):
     links = {r["city"]: r["booking_url"] for r in ask("What events are upcoming?")["records"]}
     assert "hyderabad" in links["Hyderabad"] and "bengaluru" in links["Bengaluru"]
+
+
+def test_music_events_only(ask):
+    assert cities(ask("Which music events are there?")) == {"Mumbai", "Chennai"}

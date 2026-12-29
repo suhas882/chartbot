@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.agent.event_agent import MAX_STEPS, EventAgent
-from app.agent.event_tools import EventTools
+from app.agent.event_tools import TOOL_SCHEMAS, EventTools
 from app.agent.router import AgentRouter
 from app.core import event_db, reservations
 from app.core.cloud_llm import ModelUnavailable, ToolCallingClient
@@ -118,9 +118,9 @@ def test_provider_selection(monkeypatch):
     assert providers() == []
     monkeypatch.setenv("GEMINI_API_KEY", "x")
     assert providers() == ["Gemini", "Gemini"]
-    assert [c.model for c in ToolCallingClient.all_from_env()] == ["gemini-helium", "gemini-3.8-flash"]
+    assert [c.model for c in ToolCallingClient.all_from_env()] == ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
     monkeypatch.setenv("GROQ_API_KEY", "x")
-    assert providers() == ["Groq", "Gemini", "Gemini"]
+    assert providers() == ["Groq", "Groq", "Gemini", "Gemini"]
     monkeypatch.setenv("AGENT_PROVIDER", "ollama")
     assert providers() == ["Ollama"]
 
@@ -250,6 +250,7 @@ def test_repeated_invented_price_is_flagged():
 
 def test_backup_model_is_used_when_the_first_fails():
     first, second = ScriptedModel(ModelUnavailable("down")), ScriptedModel(say("Hello from backup."))
+    second.model = "backup"
     agent = EventAgent(AgentRouter(vector_store=None, llm_client=None), [first, second])
     result = agent.respond("Any music events?", "c")
     assert result["response"] == "Hello from backup." and "notice" not in result
@@ -338,3 +339,69 @@ def test_holds_show_in_every_view(client):
 def test_notice_says_why_the_model_failed():
     agent, _ = make_agent(ModelUnavailable("HTTP 429", "has reached its usage limit"))
     assert agent.respond("Tickets for Neon Nights", "c")["notice"].startswith("Test has reached its usage limit")
+
+
+def test_failed_model_is_skipped_then_tried_again(monkeypatch):
+    agent, model = make_agent(ModelUnavailable("HTTP 503 UNAVAILABLE", "had a server problem"), say("Back again."))
+    agent.respond("Tickets for Neon Nights", "c")
+    assert agent.last_errors == {"scripted": "HTTP 503 UNAVAILABLE"}
+    assert "a moment ago" in agent.respond("Tickets for Neon Nights", "c")["notice"]
+    assert len(model.requests) == 1
+    later = time.monotonic() + 61
+    monkeypatch.setattr("app.agent.event_agent.time.monotonic", lambda: later)
+    assert agent.respond("And in Goa?", "c")["response"] == "Back again."
+    assert agent.last_errors == {}
+    assert "₹2,499" in json.dumps(model.requests[-1], ensure_ascii=False)
+
+
+def test_planner_understands_a_couple_who_like_music():
+    agent, _ = make_agent()
+    first = agent.respond("My wife and I love live music and have about 5000 rupees. What would you suggest?", "c")["response"]
+    assert "for 2 people" in first and "₹4,998" in first
+    assert "Culinary" not in first and "Summit" not in first
+    held = agent.respond("Great, reserve that for both of us", "c")["actions_proposed"]
+    assert "2 × General Lawn" in held[0]["description"]
+
+
+def test_one_unsuitable_city_does_not_hide_the_other():
+    response = make_agent()[0].respond("Music for 2 people under ₹5000 in Mumbai or Goa", "c")["response"]
+    assert "₹4,998" in response
+
+
+def test_tool_schemas_never_send_empty_parameters():
+    for tool in TOOL_SCHEMAS:
+        parameters = tool["function"].get("parameters")
+        assert parameters is None or (parameters["properties"] and parameters.get("required") != [])
+
+
+@pytest.mark.parametrize("claim", [
+    "✅ **Demo hold placed** – 2 × VIP. Press Approve.",
+    "I've reserved your tickets!",
+    "✅ **Cancellation request sent** for DEMO-0001.",
+])
+def test_model_cannot_claim_a_hold_before_approval(claim):
+    agent, _ = make_agent(call("propose_reservation", tier_id=NEON_VIP, quantity=2), say(claim))
+    response = agent.respond("Reserve 2 VIP for Neon Nights", "c")["response"]
+    assert response.startswith("**Ready for your approval:** 2 × VIP") and "Nothing changes until" in response
+
+
+def test_honest_wording_is_left_alone_and_internal_ids_are_hidden():
+    agent, _ = make_agent(call("propose_reservation", tier_id=NEON_VIP, quantity=2),
+                          say("Your request for 2 VIP tickets (tier ID 6) is ready. Press **Approve** below."))
+    response = agent.respond("Reserve 2 VIP for Neon Nights", "c")["response"]
+    assert response == "Your request for 2 VIP tickets is ready. Press **Approve** below."
+
+
+def test_model_is_told_the_outcome_of_an_approval(monkeypatch):
+    agent, model = make_agent(call("propose_reservation", tier_id=NEON_VIP, quantity=2), say("Ready."))
+    monkeypatch.setattr(main, "agent", agent)
+    client, me = TestClient(main.app), str(uuid4())
+    confirm(client, propose(client, me), me)
+    agent.respond("What have I reserved?", me)
+    assert any(m["role"] == "assistant" and "Reserved (demo): 2 × VIP" in m["content"] for m in model.requests[-1])
+
+
+def test_unknown_questions_get_a_helpful_answer():
+    agent, _ = make_agent()
+    agent.router.vector_store = type("Store", (), {"hybrid_search": lambda self, q, top_k: []})()
+    assert "I can help with events" in agent.respond("What is the capital of France?", "c")["response"]

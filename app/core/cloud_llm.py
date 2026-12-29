@@ -2,9 +2,10 @@
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from app.config import DEFAULT_LLM_MODEL, OLLAMA_HOST
 
@@ -12,9 +13,11 @@ from app.config import DEFAULT_LLM_MODEL, OLLAMA_HOST
 class ModelUnavailable(Exception):
     """The model could not answer. The message never contains the API key."""
 
-    def __init__(self, message: str, reason: str = "did not give a usable answer"):
+    def __init__(self, message: str, reason: str = "did not give a usable answer",
+                 retry_after: float = 60):
         super().__init__(message)
         self.reason = reason  # short explanation that is safe to show in the chat
+        self.retry_after = retry_after  # seconds to leave this model alone
 
 
 HTTP_REASONS = {
@@ -22,8 +25,16 @@ HTTP_REASONS = {
     401: "rejected the API key",
     403: "refused access for this API key",
     404: "does not offer this model",
-    429: "has reached its usage limit",
+    429: "is at its usage limit",
 }
+
+
+def _retry_after(header: Optional[str]) -> float:
+    """How long the provider asked us to wait, kept between 1 and 60 seconds."""
+    try:
+        return min(60.0, max(1.0, float(header)))
+    except (TypeError, ValueError):
+        return 60.0
 
 
 class ToolCallingClient:
@@ -42,11 +53,13 @@ class ToolCallingClient:
         clients = []
         choice = os.getenv("AGENT_PROVIDER", "auto").strip().lower()
         if choice in ("auto", "groq") and groq:
-            clients.append(cls("Groq", "https://api.groq.com/openai/v1/chat/completions",
-                               os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"), groq))
+            # The second model takes over when the first reaches its per-minute limit.
+            models = [os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"), os.getenv("GROQ_BACKUP_MODEL", "openai/gpt-oss-20b")]
+            for model in dict.fromkeys(m for m in models if m):
+                clients.append(cls("Groq", "https://api.groq.com/openai/v1/chat/completions", model, groq))
         if choice in ("auto", "gemini") and gemini:
-            # Low thinking keeps chat responsive: Gemini's default level took over 25 seconds per step.
-            models = [os.getenv("GEMINI_MODEL", "gemini-helium"), os.getenv("GEMINI_BACKUP_MODEL", "gemini-3.8-flash")]
+            # Low-latency models with low thinking: larger ones took 25 seconds or more per step on the live site.
+            models = [os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"), os.getenv("GEMINI_BACKUP_MODEL", "gemini-3.6-flash")]
             for model in dict.fromkeys(m for m in models if m):
                 clients.append(cls("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                                    model, gemini, os.getenv("GEMINI_THINKING", "low")))
@@ -58,12 +71,14 @@ class ToolCallingClient:
     def is_cloud(self) -> bool:
         return self.provider != "Ollama"
 
-    def chat(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], timeout: float = 25) -> Dict[str, Any]:
+    def chat(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], timeout: float = 10) -> Dict[str, Any]:
         """Return the assistant message, which holds either content or tool_calls."""
         headers = {"Content-Type": "application/json", "User-Agent": "event-assistant/1.0"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        body = {"model": self.model, "messages": messages, "tools": tools, "tool_choice": "auto", "temperature": 0.2}
+        body = {"model": self.model, "messages": messages, "tools": tools, "tool_choice": "auto"}
+        if self.provider != "Gemini":  # newer Gemini models do not take sampling settings
+            body["temperature"] = 0.2
         if self._reasoning_effort:
             body["reasoning_effort"] = self._reasoning_effort
         request = urllib.request.Request(self._url, data=json.dumps(body).encode(), headers=headers)
@@ -71,7 +86,11 @@ class ToolCallingClient:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read())["choices"][0]["message"]
         except urllib.error.HTTPError as e:
-            raise ModelUnavailable(f"{self.provider} returned HTTP {e.code}", HTTP_REASONS.get(e.code, "had a server problem")) from None
+            # Google names the cause, such as UNAVAILABLE or INTERNAL. Only that word is kept from the body.
+            status = re.search(rb'"status":\s*"([A-Z_]+)"', e.read(5000))
+            detail = f" {status.group(1).decode()}" if status else ""
+            raise ModelUnavailable(f"{self.provider} returned HTTP {e.code}{detail}", HTTP_REASONS.get(e.code, "had a server problem"),
+                                   _retry_after(e.headers.get("Retry-After"))) from None
         except OSError as e:
             # urllib raises a bare timeout while reading, and wraps one that happens while connecting.
             timed_out = isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)

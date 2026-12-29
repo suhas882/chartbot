@@ -336,6 +336,13 @@ class EventDatabaseEngine:
             elif any(w in q_lower for w in ["culinary", "wine", "epicurean", "tasting"]):
                 filters["event"] = "e.name LIKE '%Culinary%' OR e.name LIKE '%Wine%'"
 
+        # Kind of event, when no single event is named
+        if "event" not in filters:
+            for category, words in (("Music", ["music", "concert"]), ("Technology", ["technology", "tech"]), ("Food", ["food"])):
+                if mentions(q_lower, words):
+                    filters["category"] = f"e.category LIKE '%{category}%'"
+                    break
+
         # 2. Dynamic City Filter
         try:
             loc_res = DatabaseSecurityEngine.execute_safe_query(self.db_path, "SELECT DISTINCT city, venue_name FROM event_locations")

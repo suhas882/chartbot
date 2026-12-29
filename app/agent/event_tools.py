@@ -14,10 +14,12 @@ CITY_ALIASES = {"bangalore": "bengaluru", "bombay": "mumbai", "madras": "chennai
 
 
 def _schema(name: str, description: str, properties: Dict[str, Any], required: List[str] = ()) -> Dict[str, Any]:
-    return {"type": "function", "function": {
-        "name": name, "description": description,
-        "parameters": {"type": "object", "properties": properties, "required": list(required)},
-    }}
+    function: Dict[str, Any] = {"name": name, "description": description}
+    if properties:  # some providers reject an empty parameter list
+        function["parameters"] = {"type": "object", "properties": properties}
+        if required:
+            function["parameters"]["required"] = list(required)
+    return {"type": "function", "function": function}
 
 
 EVENT = {"type": "string", "description": "Event name. Leave out to cover all events."}

@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from app.core.cloud_llm import ModelUnavailable, ToolCallingClient
+from app.core.cloud_llm import ModelUnavailable, ToolCallingClient, _retry_after
 
 
 @pytest.fixture
@@ -65,3 +65,16 @@ def test_rejected_key_is_explained(server):
     with pytest.raises(ModelUnavailable) as error:
         client.chat([], [])
     assert error.value.reason == "rejected the API key"
+
+
+def test_server_error_keeps_only_the_status_word(server):
+    handler, client = server
+    handler.status, handler.body = 503, b'[{"error": {"message": "secret-key", "status": "UNAVAILABLE"}}]'
+    with pytest.raises(ModelUnavailable) as error:
+        client.chat([], [])
+    assert str(error.value) == "Test returned HTTP 503 UNAVAILABLE"
+
+
+@pytest.mark.parametrize("header, seconds", [("7", 7), ("0.2", 1), ("900", 60), (None, 60), ("soon", 60)])
+def test_retry_after(header, seconds):
+    assert _retry_after(header) == seconds
