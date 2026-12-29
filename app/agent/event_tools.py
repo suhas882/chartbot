@@ -45,8 +45,11 @@ TOOL_SCHEMAS = [
             {**{k: v for k, v in FILTERS.items() if k != "event"}, "people": PEOPLE,
              "budget": {"type": "number", "description": "Total budget in rupees for everyone and all events."},
              "max_events": {"type": "integer", "description": "Most events to include, 1 to 4. Default 3."}}, ["budget"]),
-    _schema("get_seats", "List seat codes and sections for one event.",
-            {"event": EVENT, "city": CITY, "accessible_only": {"type": "boolean"}}, ["event"]),
+    _schema("get_seats", "List free seat codes for one event, and the recommended best seats in each ticket type.",
+            {"event": EVENT, "city": CITY,
+             "people": {"type": "integer", "description": "Seats needed together. Default 2."},
+             "accessible_only": {"type": "boolean", "description": "True only if the user needs wheelchair accessible seats."}},
+            ["event"]),
     _schema("search_documents", "Search the uploaded policy and company documents.",
             {"query": {"type": "string"}}, ["query"]),
     _schema("propose_reservation",
@@ -201,8 +204,12 @@ class EventTools:
             result["cheapest_possible"] = sessions[0]["price"] * people
         return result
 
-    def get_seats(self, event: str, city: str = "", accessible_only: bool = False) -> Dict[str, Any]:
-        schedules = sorted({t["schedule_id"] for t in self._match(event, city)})
+    def get_seats(self, event: str, city: str = "", people: int = 2, accessible_only: bool = False) -> Dict[str, Any]:
+        people = int(people)
+        if not 1 <= people <= reservations.MAX_QUANTITY:
+            raise ValueError(f"people must be between 1 and {reservations.MAX_QUANTITY}.")
+        tiers = self._match(event, city)
+        schedules = sorted({t["schedule_id"] for t in tiers})
         rows = DatabaseSecurityEngine.execute_safe_query(
             DB_PATH,
             f"""SELECT st.seat_code, st.section, st.tier_name, st.is_accessible, l.city
@@ -212,7 +219,11 @@ class EventTools:
                 ORDER BY st.section, st.seat_number LIMIT 100""",
         )["data"]
         self.steps.append(f"Looked up seats for {event}")
-        return {"seats": rows}
+        taken = {code for s in schedules for code in checkout.taken_seats(s)}
+        return {
+            "recommended": checkout.recommend(tiers, people, accessible_only), "recommended_for_people": people,
+            "free_seats": [r for r in rows if r["seat_code"] not in taken],
+        }
 
     def search_documents(self, query: str) -> Dict[str, Any]:
         chunks = self._vector_store.hybrid_search(query, top_k=4)

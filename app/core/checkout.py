@@ -206,3 +206,19 @@ def best_seats(tiers: List[Dict[str, Any]], quantity: int, budget: Optional[floa
     if len(tiers) == 1:
         raise ValueError(f"Only {tiers[0]['tickets_available']} {tiers[0]['tier_name']} tickets are left, or not enough free seats.")
     raise ValueError(f"There aren't {quantity} free seats of one type left for {tiers[0]['event_name']}.")
+
+
+def recommend(tiers: List[Dict[str, Any]], quantity: int, accessible: bool = False) -> List[Dict[str, Any]]:
+    """The seats booking would pick in each ticket type of each session, top type first. Nothing is held."""
+    picks = []
+    for tier in sorted(tiers, key=lambda t: (t["event_date"], -t["price"])):
+        if tier["ended"] or tier["tickets_available"] < quantity:
+            continue
+        in_tier = [s for s in _seats(tier["schedule_id"]) if s["tier_name"] == tier["tier_name"]]
+        taken = taken_seats(tier["schedule_id"])
+        chosen = _pick([s for s in in_tier if s["seat_code"] not in taken], in_tier, quantity, accessible)
+        if chosen:
+            picks.append({"event": tier["event_name"], "city": tier["city"], "ticket": tier["tier_name"],
+                          "seats": [s["seat_code"] for s in chosen], "price_each": tier["price"],
+                          "total": tier["price"] * quantity})
+    return picks

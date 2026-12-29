@@ -34,6 +34,7 @@ SYSTEM_PROMPT = """You are Chartbot, an assistant for a demo catalogue of events
 - Quote prices and totals exactly as the tools return them. Do not work out new amounts yourself.
 - For "this weekend", "in March" and similar, turn the words into date_from and date_to.
 - Never recommend or reserve events marked ended, or tickets where can_reserve is false.
+- For questions about the best or good seats, call get_seats and give its "recommended" seats with their ticket type and price. Never choose seats yourself, and mention wheelchair accessible seats only if the user asks about them.
 - When the user asks to book or buy tickets, or to pick the best seats for them, call book_best_seats. It opens the payment page. Pass tier_id only if they chose a ticket type. If the event or the number of seats is unclear, ask. Questions about how to book, or which seats are good, are not requests to book.
 - Only call propose_reservation when the user asks to reserve or hold tickets without paying, and you know the ticket type and quantity. If either is unclear, ask.
 - To cancel, find the reference with list_my_reservations, then call propose_cancellation.
@@ -250,10 +251,28 @@ class EventAgent:
             elif (BUY.search(text) or RESERVE.search(text)) and not mentions(text, ["link", "url", "how to", "how do"]):
                 answer = self._plan_reservation(text, conversation_id, tools)
             else:
-                answer = self._plan_several(text, tools) or self._plan_budget(text, conversation_id, tools)
+                answer = self._plan_best_seats(text, conversation_id, tools) or self._plan_several(text, tools) or self._plan_budget(text, conversation_id, tools)
         except ValueError as e:
             answer = str(e)
         return self._result(answer, tools, "Built-in planner") if answer else None
+
+    def _plan_best_seats(self, text: str, conversation_id: str, tools: EventTools) -> Optional[str]:
+        """Answer "which are the best seats?" without booking anything."""
+        if not re.search(r"\b(?:best|good)\b(?:\s+\w+){0,3}?\s+seats?\b", text):
+            return None
+        cities = self._cities(text)
+        event = self.router.event_db.find_event_name(text) or self.router.current_event(conversation_id)
+        if not event:
+            return "Which event would you like seats for?"
+        amount = re.search(rf"\b{NUMBER}\s+(?:\w+\s+){{0,3}}(?:seats?|people|persons?|adults|friends|of us)\b", text)
+        found = tools.get_seats(event, cities[0] if cities else "", people=_number(amount.group(1)) if amount else 2,
+                                accessible_only=mentions(text, ["wheelchair", "accessible"]))
+        people = found["recommended_for_people"]
+        if not found["recommended"]:
+            return f"I couldn't find {people} free seats of one type for {event}."
+        return (f"**Best free seats for {people} at {event}:**\n\n" + "\n".join(
+            f"- **{p['ticket']}**, {p['city']}: {', '.join(p['seats'])}, {people} × ₹{p['price_each']:,.0f} = **₹{p['total']:,.0f}**"
+            for p in found["recommended"]) + f"\n\nTo book, say “Book the best {people} seats for {event}”.")
 
     @staticmethod
     def _plan_my_reservations(tools: EventTools) -> str:

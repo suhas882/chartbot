@@ -176,3 +176,30 @@ def test_model_booking_uses_exact_wording_and_redirects():
     reply = agent.respond("Get us the two best seats for Neon Nights", "c")
     assert reply["redirect"].startswith("/payment?order=") and "₹17,998" in reply["response"]
     assert len(model.requests) == 1
+
+
+@pytest.mark.parametrize("message", [
+    "Which are the best seats at World Symphony Gala?", "What are the best 2 seats for World Symphony Gala?",
+])
+def test_best_seats_question_recommends_what_booking_would_pick(client, message):
+    reply = ask(client, message)
+    assert "redirect" not in reply and not checkout.taken_seats(5)
+    accessible = {s["seat_code"] for s in checkout._seats(5) if s["is_accessible"]}
+    assert not any(code in reply["response"] for code in accessible)
+    booked = ordered(client, ask(client, "Book the best 2 seats for World Symphony Gala"))["lines"][0]["seats"]
+    assert ", ".join(booked) in reply["response"]
+    assert ", ".join(booked) not in ask(client, message)["response"]  # now taken
+
+
+def test_best_accessible_seats_question(client):
+    response = ask(client, "What are the best wheelchair accessible seats at World Symphony Gala?")["response"]
+    assert "CHN-ORCH-A-0" in response and "CHN-ORCH-A-06" not in response
+
+
+def test_seat_tool_hides_taken_seats():
+    tools = make_agent()[0]._tools("c")
+    first = tools.get_seats("Neon Nights")["recommended"][0]["seats"]
+    tools.book_best_seats(2, event="Neon Nights")
+    after = tools.get_seats("Neon Nights")
+    assert not set(first) & {s["seat_code"] for s in after["free_seats"]}
+    assert after["recommended"][0]["seats"] != first
