@@ -22,6 +22,12 @@ def tool_schema(name: str, description: str, properties: Dict[str, Any], require
     return {"type": "function", "function": function}
 
 
+def _next_year_for(day: str, today: str) -> str:
+    """The same month in the year it next comes round, as YYYY-MM."""
+    year = int(today[:4]) + (day[5:7] < today[5:7])
+    return f"{year}-{day[5:7]}"
+
+
 EVENT = {"type": "string", "description": "Event name. Leave out to cover all events."}
 CITY = {"type": "string", "description": "Indian city. Leave out to cover all cities."}
 FILTERS = {
@@ -133,6 +139,10 @@ class EventTools:
         if date_from or date_to:
             tiers = [t for t in tiers if (date_from or "0") <= t["event_date"] <= (date_to or "9")]
             if not tiers:
+                today = reservations.today_in_india()
+                if date_to and date_to < today:  # models often assume the wrong year for "in March"
+                    raise ValueError(f"Those dates are in the past: today is {today}. If the user gave no year, search again "
+                                     f"with the next time that date comes round, such as {_next_year_for(date_to, today)}.")
                 raise ValueError("No events in those dates.")
         return tiers
 

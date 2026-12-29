@@ -4,6 +4,7 @@ import pytest
 
 from app.agent.event_tools import TOOL_SCHEMAS
 from app.agent.team import BOOKING, PLANNER, first_agent
+from app.core import event_db, reservations
 from tests.test_agent import call, demo_day, make_agent, say  # noqa: F401 (demo_day is a fixture)
 
 
@@ -56,3 +57,21 @@ def test_the_same_agent_answers_a_short_follow_up():
 ])
 def test_first_agent(message, expected):
     assert first_agent(message, PLANNER) is expected
+
+
+def test_wrong_year_is_sent_back_for_correction(monkeypatch):
+    for module in (event_db, reservations):
+        monkeypatch.setattr(module, "today_in_india", lambda: "2026-12-29")
+    agent, model = make_agent(
+        call("search_events", category="technology", date_from="2026-03-01", date_to="2026-03-31"),
+        call("search_events", category="technology", date_from="2027-03-01", date_to="2027-03-31"), say("Two events."))
+    agent.respond("What tech events are on in March?", "c")
+    first, second = outputs(model)
+    assert "in the past" in first["error"] and "2027-03" in first["error"]
+    assert {e["city"] for e in second["events"]} == {"New Delhi", "Hyderabad"}
+
+
+def test_empty_future_dates_are_not_called_past():
+    tools = make_agent()[0]._tools("c")
+    with pytest.raises(ValueError, match="No events in those dates"):
+        tools.search_events(date_from="2027-07-01", date_to="2027-07-31")
