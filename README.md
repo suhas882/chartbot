@@ -167,6 +167,23 @@ The payment page is a demo: no money is taken, and it never asks for card or ban
 
 Demo holds last 30 minutes, take no payment, and are stored in `data/reservations.db`.
 
+**Two agents share each conversation.** The *Planner* finds, compares and plans events. The *Booking* agent handles seats,
+bookings and cancellations. Each may only use its own tools, and hands over when a request belongs to the other.
+The label above each AI answer shows who worked on it. Without a model, the built-in rules answer instead.
+
+**Voice.** In browsers with speech recognition (such as Chrome and Edge), the microphone button turns speech into a question
+and reads that answer aloud. The browser does the recognition and may send the audio to its maker's online service.
+*Read aloud* speaks every answer.
+
+**MCP server.** Other AI apps can use the event look-ups at `/mcp` (Streamable HTTP, no key), for example:
+
+```bash
+claude mcp add --transport http chartbot https://chartbot-wy9l.onrender.com/mcp
+```
+
+Its tools are `search_events`, `get_ticket_options`, `plan_events` and `get_best_seats`. They only read demo data: outside apps
+cannot hold seats, book, cancel or see uploaded documents. Set `PUBLIC_URL` if booking links should use another address.
+
 **Connect a model** by setting one key on the server (never commit it):
 
 | Variable | Purpose |

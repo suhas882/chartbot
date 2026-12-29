@@ -61,6 +61,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function addAgentDetails(row, data) {
     const main = row.querySelector(".message-main");
     if (data.notice) { const note = document.createElement("div"); note.className = "agent-notice"; note.textContent = data.notice; main.prepend(note); }
+    if (data.agents?.length) main.querySelector(".message-label").textContent = `Chartbot · ${data.agents.join(" → ")} agent`;
     if (data.intent === "AGENT" && data.steps?.length) {
       const steps = document.createElement("div"); steps.className = "agent-steps";
       for (const step of data.steps) { const item = document.createElement("span"); item.textContent = `✓ ${step}`; steps.append(item); }
@@ -97,6 +98,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   function newChat() {
     if (!onChatPage) return location.assign("/");
+    document.dispatchEvent(new Event("chartbot:new-chat"));
     const oldConversationId = conversationId;
     conversationId = createConversationId();
     chatEpoch++;
@@ -119,7 +121,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const response=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:question,conversation_id:conversationId}),signal:requestController.signal});
       const data=await response.json(); if(!response.ok)throw new Error(data.detail||"The chat service could not answer right now.");
       if(requestEpoch!==chatEpoch)return;
-      pending.remove();addAgentDetails(addMessage("bot",data.response||"I couldn’t find an answer in the event data."),data);
+      pending.remove();const row=addMessage("bot",data.response||"I couldn’t find an answer in the event data.");addAgentDetails(row,data);
+      document.dispatchEvent(new CustomEvent("chartbot:answer",{detail:row.querySelector(".message-body").innerText}));
     } catch(error) { if(requestEpoch!==chatEpoch||error.name==="AbortError")return; pending.remove();addMessage("bot",`I couldn’t reach the event assistant. ${error.message||"Please try again."}`); }
     finally { if(requestEpoch===chatEpoch){activeRequest=null;send.disabled=false;input.focus();} }
   });

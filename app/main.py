@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Route
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -18,6 +19,7 @@ from app.core.llm import LocalLLMClient
 from app.agent.permissions import gatekeeper
 from app.agent.router import AgentRouter
 from app.agent.event_agent import EventAgent
+from app.mcp_server import MCP_PATH, McpEndpoint
 from app.core.cloud_llm import ToolCallingClient
 from app.core.db_security import DatabaseSecurityEngine
 from app.core.event_db import DB_PATH
@@ -36,12 +38,15 @@ vector_store = HybridVectorStore()
 llm_client = LocalLLMClient()
 router = AgentRouter(vector_store, llm_client)
 agent = EventAgent(router, ToolCallingClient.all_from_env())
+mcp_endpoint = McpEndpoint(router.event_db)
 
 app = FastAPI(
     title="Chartbot",
     description="Local India event assistant with live ticket, seat, schedule, venue, and event-link data.",
-    version="2.0.0"
+    version="2.0.0",
+    lifespan=mcp_endpoint.lifespan,
 )
+app.router.routes.append(Route(MCP_PATH, endpoint=mcp_endpoint))
 
 # CORS configuration
 app.add_middleware(

@@ -13,7 +13,7 @@ from app.core.event_db import DB_PATH, EventDatabaseEngine
 CITY_ALIASES = {"bangalore": "bengaluru", "bombay": "mumbai", "madras": "chennai", "delhi": "new delhi", "panaji": "goa"}
 
 
-def _schema(name: str, description: str, properties: Dict[str, Any], required: List[str] = ()) -> Dict[str, Any]:
+def tool_schema(name: str, description: str, properties: Dict[str, Any], required: List[str] = ()) -> Dict[str, Any]:
     function: Dict[str, Any] = {"name": name, "description": description}
     if properties:  # some providers reject an empty parameter list
         function["parameters"] = {"type": "object", "properties": properties}
@@ -35,28 +35,28 @@ PEOPLE = {"type": "integer", "description": "Number of tickets needed. Default 1
 MAX_PROPOSALS = 4
 
 TOOL_SCHEMAS = [
-    _schema("search_events", "List events with date, venue, city and starting price.", FILTERS),
-    _schema("get_ticket_options",
+    tool_schema("search_events", "List events with date, venue, city and starting price.", FILTERS),
+    tool_schema("get_ticket_options",
             "List ticket types with price, availability and the total for a group. Use it for prices, budgets and comparisons.",
             {**FILTERS, "people": PEOPLE,
              "budget": {"type": "number", "description": "Total budget in rupees for the whole group."}}),
-    _schema("plan_events",
+    tool_schema("plan_events",
             "Find sets of different events, on different days, that fit one total budget together. Use it for trips or several events.",
             {**{k: v for k, v in FILTERS.items() if k != "event"}, "people": PEOPLE,
              "budget": {"type": "number", "description": "Total budget in rupees for everyone and all events."},
              "max_events": {"type": "integer", "description": "Most events to include, 1 to 4. Default 3."}}, ["budget"]),
-    _schema("get_seats", "List free seat codes for one event, and the recommended best seats in each ticket type.",
+    tool_schema("get_seats", "List free seat codes for one event, and the recommended best seats in each ticket type.",
             {"event": EVENT, "city": CITY,
              "people": {"type": "integer", "description": "Seats needed together. Default 2."},
              "accessible_only": {"type": "boolean", "description": "True only if the user needs wheelchair accessible seats."}},
             ["event"]),
-    _schema("search_documents", "Search the uploaded policy and company documents.",
+    tool_schema("search_documents", "Search the uploaded policy and company documents.",
             {"query": {"type": "string"}}, ["query"]),
-    _schema("propose_reservation",
+    tool_schema("propose_reservation",
             "Ask the user to approve a demo ticket hold. Call it once per ticket type. This does not reserve anything: the user must press Approve.",
             {"tier_id": {"type": "integer", "description": "tier_id returned by get_ticket_options."},
              "quantity": {"type": "integer"}}, ["tier_id", "quantity"]),
-    _schema("book_best_seats",
+    tool_schema("book_best_seats",
             "Pick the best free seats, hold them and take the user straight to the payment page. Use it only when the user asks "
             "to book, buy or pay for tickets, or to pick the best seats for them.",
             {"event": EVENT, "city": CITY, "quantity": {"type": "integer", "description": "Number of seats."},
@@ -64,8 +64,8 @@ TOOL_SCHEMAS = [
              "budget": {"type": "number", "description": "Total budget in rupees, if the user gave one."},
              "accessible": {"type": "boolean", "description": "True only if the user needs wheelchair accessible seats."}},
             ["event", "quantity"]),
-    _schema("list_my_reservations", "List the demo holds made in this conversation.", {}),
-    _schema("propose_cancellation",
+    tool_schema("list_my_reservations", "List the demo holds made in this conversation.", {}),
+    tool_schema("propose_cancellation",
             "Ask the user to approve cancelling one of their demo holds. The user must press Approve.",
             {"reference": {"type": "string", "description": "Reference from list_my_reservations, such as DEMO-0001."}},
             ["reference"]),
