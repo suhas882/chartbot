@@ -148,10 +148,44 @@ Access the application at `http://localhost:8000`.
 
 ---
 
+## 🤖 Event Agent (proof of concept)
+
+The agent chooses tools, reads the results and repeats (up to 6 steps) until it can answer. It can search events,
+compare prices against a budget, look up seats, search documents and propose a **demo reservation**.
+
+- *"I have ₹5,000 for 2 people. Compare Mumbai and Chennai and pick the best option."*
+- *"Reserve 2 VIP tickets for Neon Nights."* The chat shows **Approve / Reject**, and nothing is held until you approve.
+- *"Show my reservations."*
+
+Demo holds last 30 minutes, take no payment, and are stored in `data/reservations.db`.
+
+**Connect a model** by setting one key on the server (never commit it):
+
+| Variable | Purpose |
+| :--- | :--- |
+| `GROQ_API_KEY` | Use Groq. Model: `GROQ_MODEL`, default `openai/gpt-oss-120b` |
+| `GEMINI_API_KEY` | Use Gemini. Model: `GEMINI_MODEL`, default `gemini-helium` |
+| `AGENT_PROVIDER` | `auto` (default), `groq`, `gemini` or `ollama` |
+| `ADMIN_API_KEY` | Unlocks event creation, document upload/delete and admin approvals through the `X-Admin-Key` header. These are disabled when it is not set. |
+
+With a cloud key, chat messages are sent to that provider after emails, phone numbers and similar details are removed.
+Without a key, a small built-in planner still handles budgets and reservations, and keyword matching answers the rest.
+
+---
+
+## 🧪 Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+---
+
 ## 💬 Example Queries & Features
 
 ### 1. General & Category Queries
-- *"What events are coming up in November 2026?"*
+- *"What events are coming up in March 2027?"*
 - *"Show me all technology conferences."*
 
 ### 2. Multi-Location Event Detection
@@ -159,15 +193,15 @@ Access the application at `http://localhost:8000`.
   - **Output**: Lists the Bengaluru and Hyderabad editions with their dates and venues.
 
 ### 3. Ticket Pricing & Availability
-- *"Are there tickets available for the Cybersecurity Con?"*
-- *"What is the cheapest ticket for the Indie Music Fest?"*
+- *"Are there tickets available for the Cybersecurity Expo?"*
+- *"What is the cheapest ticket for Neon Nights?"*
 
 ### 4. Seat Details & Codes
 - *"What are the seat codes for the AI Summit in Bengaluru?"*
   - **Output**: Returns seat codes with section, row, seat number, tier, and accessibility details.
 
 ### 5. Clickable Event URLs
-- *"Give me the booking link for DevFest 2026."*
+- *"Give me the booking link for World Symphony Gala."*
   - **Output**: Formatted interactive booking button navigating directly to the ticket URL.
 
 ### 6. Strict Security Refusal Demonstration

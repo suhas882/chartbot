@@ -28,3 +28,6 @@ cloudflared.exe
 # Sensitive environment variables
 .env
 .env.local
+
+# Demo ticket holds created while the app runs
+data/reservations.db*

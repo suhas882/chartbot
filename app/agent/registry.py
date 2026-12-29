@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Dict, Any, List
-from app.config import RAW_DOCS_DIR, REPORTS_DIR
+from app.config import REPORTS_DIR
+from app.core.files import safe_document_path
 
 class ToolRegistry:
     """
@@ -28,6 +29,14 @@ class ToolRegistry:
                 "topic": {"type": "string", "description": "Subject title of the report."},
                 "content": {"type": "string", "description": "Structured summary text to persist."},
                 "filename": {"type": "string", "description": "Target markdown file name (e.g. summary.md)."}
+            }
+        },
+        "create_demo_reservation": {
+            "type": "MUTATING",
+            "description": "Holds demo tickets for 30 minutes. No payment is taken.",
+            "parameters": {
+                "tier_id": {"type": "integer", "description": "Ticket type to hold."},
+                "quantity": {"type": "integer", "description": "Number of tickets."}
             }
         },
         "purge_document_record": {
@@ -77,15 +86,28 @@ class ToolRegistry:
                 "file_path": str(report_path)
             }
 
+        elif tool_name == "create_demo_reservation":
+            from app.core.reservations import create_hold
+            hold = create_hold(args["conversation_id"], args["tier_id"], args["quantity"])
+            return {
+                "status": "SUCCESS",
+                "message": f"Reserved (demo): {hold['summary']}, ₹{hold['total']:,.0f}. Reference {hold['reference']}, held for 30 minutes.",
+                **hold
+            }
+
         elif tool_name == "purge_document_record":
             filename = args.get("filename", "")
             if not filename:
                 return {"status": "ERROR", "message": "Filename parameter is required."}
                 
+            try:
+                target_file = safe_document_path(filename)
+            except ValueError as e:
+                return {"status": "ERROR", "message": str(e)}
+
             # 1. Purge from vector store
             purged_chunks = vector_store.delete_document(filename)
             # 2. Delete raw file if exists
-            target_file = RAW_DOCS_DIR / filename
             file_deleted = False
             if target_file.exists():
                 target_file.unlink()

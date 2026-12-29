@@ -1,9 +1,12 @@
-fastapi>=0.110.0
-uvicorn[standard]>=0.28.0
-pydantic>=2.6.0
-python-multipart>=0.0.9
-chromadb>=0.4.24
-rank-bm25>=0.2.2
-pdfplumber>=0.10.4
-pypdf>=4.1.0
-python-docx>=1.1.0
+fastapi==0.170.2
+starlette==1.11.2
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+python-multipart==0.0.37
+chromadb==1.5.9
+rank-bm25==0.2.2
+pdfplumber==0.11.11
+pypdf==7.4.2
+python-docx==1.2.0
+# chromadb 1.5.9 document search fails with tokenizers 1.x
+tokenizers==0.22.1

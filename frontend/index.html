@@ -5,7 +5,7 @@
   <meta name="theme-color" content="#f8f7f4"><title>Chartbot — Event discovery</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=5">
+  <link rel="stylesheet" href="/static/style.css?v=6">
 </head>
 <body>
 <div class="app-shell">
@@ -15,14 +15,14 @@
     <div class="side-label">DISCOVER</div>
     <p class="side-hint">Choose a question to get started</p>
     <div class="starter-list">
-      <button class="starter-link" data-query="What events are happening this weekend?"><span class="starter-icon coral">◷</span><span>This weekend</span></button>
-      <button class="starter-link" data-query="Show music events in Hyderabad"><span class="starter-icon violet">♫</span><span>Music in Hyderabad</span></button>
-      <button class="starter-link" data-query="Are VIP tickets available for Monsoon Melodies?"><span class="starter-icon amber">▣</span><span>VIP availability</span></button>
-      <button class="starter-link" data-query="Show seat codes for The Clockmaker's Secret"><span class="starter-icon green">⌖</span><span>Seat codes</span></button>
+      <button class="starter-link" data-query="What events are coming up?"><span class="starter-icon coral">◷</span><span>Coming up</span></button>
+      <button class="starter-link" data-query="I have ₹5,000 for 2 people. Compare Mumbai and Chennai and pick the best option"><span class="starter-icon violet">♫</span><span>Plan within a budget</span></button>
+      <button class="starter-link" data-query="Reserve 2 VIP tickets for Neon Nights"><span class="starter-icon amber">▣</span><span>Reserve VIP tickets</span></button>
+      <button class="starter-link" data-query="Show seat codes for World Symphony Gala"><span class="starter-icon green">⌖</span><span>Seat codes</span></button>
     </div>
     <div class="side-events-head"><span class="side-label">POPULAR EVENTS</span><button id="refreshEventsBtn" class="refresh" aria-label="Refresh events" title="Refresh">↻</button></div>
     <div class="event-list" id="eventList"><div class="side-loading">Loading events…</div></div>
-    <div class="sidebar-bottom"><span class="online-dot"></span><span id="statusTitle">Connecting to Chartbot</span><span class="local-tag">LOCAL AI</span></div>
+    <div class="sidebar-bottom"><span class="online-dot"></span><span id="statusTitle">Connecting to Chartbot</span><span class="local-tag" id="modelTag">BUILT-IN</span></div>
   </aside>
   <main class="main-panel">
     <header class="topbar"><button class="menu-btn" id="menuBtn" aria-label="Open menu">☰</button><div class="crumb">India <span>/</span> Events assistant</div><div class="topbar-right"><span class="secure-indicator"><i></i> Live event data</span><button class="clear-btn" id="clearTopBtn" type="button" title="Start a new conversation">New chat <span>↗</span></button></div></header>
@@ -33,10 +33,10 @@
         <p class="welcome-copy">Ask about what’s on, where it’s happening, and which seats are still available. Every answer comes from live event data.</p>
         <div class="suggestions-label">TRY ASKING</div>
         <div class="prompt-grid">
-          <button class="prompt-card" data-query="What events are happening this weekend?"><span class="prompt-glyph coral">◷</span><span>What’s on this weekend?</span><b>↗</b></button>
-          <button class="prompt-card" data-query="Show music events in Hyderabad"><span class="prompt-glyph violet">♫</span><span>Find music in Hyderabad</span><b>↗</b></button>
-          <button class="prompt-card" data-query="Are VIP tickets available for Monsoon Melodies?"><span class="prompt-glyph amber">▣</span><span>Check VIP availability</span><b>↗</b></button>
-          <button class="prompt-card" data-query="Show seat codes for The Clockmaker's Secret"><span class="prompt-glyph green">⌖</span><span>Explore seat details</span><b>↗</b></button>
+          <button class="prompt-card" data-query="What events are coming up?"><span class="prompt-glyph coral">◷</span><span>What’s coming up?</span><b>↗</b></button>
+          <button class="prompt-card" data-query="I have ₹5,000 for 2 people. Compare Mumbai and Chennai and pick the best option"><span class="prompt-glyph violet">♫</span><span>₹5,000 for 2: Mumbai or Chennai?</span><b>↗</b></button>
+          <button class="prompt-card" data-query="Reserve 2 VIP tickets for Neon Nights"><span class="prompt-glyph amber">▣</span><span>Reserve 2 VIP tickets</span><b>↗</b></button>
+          <button class="prompt-card" data-query="Show seat codes for World Symphony Gala"><span class="prompt-glyph green">⌖</span><span>Explore seat details</span><b>↗</b></button>
         </div>
         <div class="welcome-foot"><span class="mini-shield">✓</span> Grounded in event data <span class="foot-divider">·</span> Locations across India</div>
       </div>
@@ -50,5 +50,5 @@
     <footer class="composer-area"><form id="chatForm" class="composer"><textarea id="userInput" rows="1" placeholder="Ask about events, tickets, seats, or venues…" aria-label="Chat message" required></textarea><button class="send-btn" id="sendBtn" type="submit" aria-label="Send message"><svg viewBox="0 0 24 24"><path d="M4.5 12 20 4l-5.5 16-2.8-6.2L4.5 12Z"/><path d="m11.7 13.8 4-4"/></svg></button></form><div class="composer-meta"><span><kbd>Enter</kbd> to send <span class="meta-dot">·</span> <kbd>Shift + Enter</kbd> for a new line</span><span>Powered by <b id="activeModel">Ollama · Llama</b></span></div></footer>
   </main>
 </div>
-<script src="/static/app.js?v=5"></script>
+<script src="/static/app.js?v=6"></script>
 </body></html>
