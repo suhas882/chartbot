@@ -7,7 +7,7 @@ from app.core.vector_store import HybridVectorStore
 from app.agent.registry import ToolRegistry
 from app.agent.permissions import gatekeeper, PermissionTicket
 from app.agent.grader import EvidenceGrader
-from app.core.event_db import EventDatabaseEngine
+from app.core.event_db import EventDatabaseEngine, mentions
 
 SYSTEM_RAG_PROMPT = """You are a secure, privacy-first local enterprise knowledge assistant.
 You strictly answer user questions based ONLY on the verified local evidence provided in <verified_context>.
@@ -35,6 +35,10 @@ class AgentRouter:
     def clear_conversation(self, conversation_id: str) -> None:
         self._conversation_contexts.pop(conversation_id, None)
 
+    def current_event(self, conversation_id: str) -> Optional[str]:
+        """The event this conversation was last about, if any."""
+        return self._conversation_contexts.get(conversation_id, {}).get("event_name")
+
     @staticmethod
     def _is_follow_up(query: str) -> bool:
         return bool(re.match(
@@ -49,7 +53,8 @@ class AgentRouter:
         context = self._conversation_contexts.get(conversation_id, {})
         event_name = context.get("event_name")
         query_for_router = user_query
-        if event_name and self._is_follow_up(user_query):
+        # Questions about "events" in general are not follow-ups to one event.
+        if event_name and self._is_follow_up(user_query) and not re.search(r"\bevents\b", user_query, re.IGNORECASE):
             # Do not override an explicitly named event in a follow-up.
             known_event = self.event_db.find_event_name(user_query)
             if not known_event:
@@ -117,9 +122,11 @@ class AgentRouter:
             "november", "december", "india",
             # Security access test triggers
             "credit card", "profit margin", "production cost", "customer", "admin password",
-            "cvv", "card number", "secret key"
+            "cvv", "card number", "secret key",
+            # Variants that whole-word matching would otherwise miss
+            "cheaper", "pricing", "reservation", "attending", "vip"
         ]
-        if any(trigger in q_lower for trigger in event_triggers):
+        if mentions(q_lower, event_triggers):
             return "EVENT_DB_QUERY"
 
         # Default knowledge inquiry

@@ -3,7 +3,7 @@ from pathlib import Path
 
 # Base Paths
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = Path(os.getenv("CHARTBOT_DATA_DIR", str(BASE_DIR / "data")))
 RAW_DOCS_DIR = DATA_DIR / "raw_documents"
 CHROMA_DIR = DATA_DIR / "chroma_data"
 REPORTS_DIR = DATA_DIR / "reports"

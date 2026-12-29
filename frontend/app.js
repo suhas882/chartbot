@@ -6,7 +6,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const sidebar = $("sidebar"), statusTitle = $("statusTitle"), modelLabel = $("activeModel");
   const createConversationId = () => window.crypto?.randomUUID?.() || "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
   let conversationId = createConversationId(), chatEpoch = 0, activeRequest = null;
-  const demoSeatRoutes = {"ai-summit-2026-bengaluru":[1,1],"ai-summit-2026-hyderabad":[1,2],"neon-nights-jazz-mumbai":[2,3],"cyber-defense-expo-delhi":[3,4],"world-symphony-gala-chennai":[4,5],"culinary-wine-expo-goa":[5,6]};
+  const demoSeatRoutes = {"ai-summit-2027-bengaluru":[1,1],"ai-summit-2027-hyderabad":[1,2],"neon-nights-jazz-mumbai":[2,3],"cyber-defense-expo-delhi":[3,4],"world-symphony-gala-chennai":[4,5],"culinary-wine-expo-goa":[5,6]};
   const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
   function isNearLatest() { return conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 96; }
@@ -24,7 +24,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let safe = escapeHTML(text);
     safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/seats\?[^\s)]+)\)/g, '<a class="chat-event-link" href="$2" target="_self" rel="noopener noreferrer">$1 ↗</a>');
     safe = safe.replace(/(^|[\s>])(https?:\/\/[^\s<]+)/g, '$1<a class="chat-event-link" href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
-    safe = safe.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g,"<code>$1</code>");
+    safe = safe.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g,"<code>$1</code>").replace(/^#{1,4}\s+(.+)$/gm,"<strong>$1</strong>");
     return safe.split(/\n{2,}/).map(block => {
       const lines = block.split("\n");
       if (lines.every(line => /^\s*[-•*]\s+/.test(line))) return "<ul>" + lines.map(line => `<li>${line.replace(/^\s*[-•*]\s+/,"")}</li>`).join("") + "</ul>";
@@ -36,6 +36,39 @@ document.addEventListener("DOMContentLoaded", () => {
     const avatar = role === "user" ? "Y" : "✳";
     row.innerHTML = `<div class="message-avatar">${avatar}</div><div class="message-main"><div class="message-label">${role === "user" ? "You" : "Chartbot"}</div><div class="message-body">${loading ? '<span class="typing"><i></i><i></i><i></i></span>' : role === "user" ? escapeHTML(text).replace(/\n/g,"<br>") : renderAnswer(text)}</div></div>`;
     messages.appendChild(row); scrollConversationToLatest(); return row;
+  }
+  function addAgentDetails(row, data) {
+    const main = row.querySelector(".message-main");
+    if (data.notice) { const note = document.createElement("div"); note.className = "agent-notice"; note.textContent = data.notice; main.prepend(note); }
+    if (data.intent === "AGENT" && data.steps?.length) {
+      const steps = document.createElement("div"); steps.className = "agent-steps";
+      for (const step of data.steps) { const item = document.createElement("span"); item.textContent = `✓ ${step}`; steps.append(item); }
+      main.insertBefore(steps, main.querySelector(".message-body"));
+    }
+    if (data.action_proposed?.tool_name === "create_demo_reservation") main.append(approvalCard(data.action_proposed));
+    scrollConversationToLatest();
+  }
+  function approvalCard(action) {
+    const owner = conversationId, card = document.createElement("div"); card.className = "approval-card";
+    const title = document.createElement("strong"); title.textContent = "Approve this demo reservation?";
+    const detail = document.createElement("p"); detail.textContent = action.description;
+    const buttons = document.createElement("div"); buttons.className = "approval-actions";
+    const status = document.createElement("p"); status.className = "approval-status"; status.setAttribute("role", "status");
+    for (const [label, choice] of [["Approve", "approve"], ["Reject", "reject"]]) {
+      const button = document.createElement("button"); button.type = "button"; button.className = choice; button.textContent = label;
+      button.addEventListener("click", async () => {
+        buttons.querySelectorAll("button").forEach(b => { b.disabled = true; });
+        try {
+          const response = await fetch("/api/chat/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ticket_id: action.ticket_id, conversation_id: owner, action: choice }) });
+          const result = await response.json();
+          status.textContent = response.ok ? result.message : (typeof result.detail === "string" ? result.detail : "That didn’t work. Please ask again.");
+          buttons.remove();
+        } catch { status.textContent = "Couldn’t reach the server. Please try again."; buttons.querySelectorAll("button").forEach(b => { b.disabled = false; }); }
+        scrollConversationToLatest();
+      });
+      buttons.append(button);
+    }
+    card.append(title, detail, buttons, status); return card;
   }
   function newChat() {
     const oldConversationId = conversationId;
@@ -59,11 +92,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const response=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:question,conversation_id:conversationId}),signal:requestController.signal});
       const data=await response.json(); if(!response.ok)throw new Error(data.detail||"The chat service could not answer right now.");
       if(requestEpoch!==chatEpoch)return;
-      pending.remove();addMessage("bot",data.response||"I couldn’t find an answer in the event data.");
+      pending.remove();addAgentDetails(addMessage("bot",data.response||"I couldn’t find an answer in the event data."),data);
     } catch(error) { if(requestEpoch!==chatEpoch||error.name==="AbortError")return; pending.remove();addMessage("bot",`I couldn’t reach the event assistant. ${error.message||"Please try again."}`); }
     finally { if(requestEpoch===chatEpoch){activeRequest=null;send.disabled=false;input.focus();} }
   });
-  async function fetchHealth(){try{const res=await fetch("/api/health");if(!res.ok)throw 0;const data=await res.json();statusTitle.textContent=data.llm_engine?.ollama_available?"Ollama connected":"Ollama offline · event data ready";modelLabel.textContent=data.llm_engine?.active_model||data.llm_engine?.target_model||"Ollama · Llama";}catch{statusTitle.textContent="Waiting for local service";}}
+  async function fetchHealth(){try{const res=await fetch("/api/health");if(!res.ok)throw 0;const data=await res.json();const ai=data.agent||{},ollama=data.llm_engine?.ollama_available;statusTitle.textContent=ai.model_connected?`${ai.provider} agent ready`:ollama?"Ollama connected":"Event data ready";modelLabel.textContent=ai.model_connected?`${ai.provider} · ${ai.model}`:ollama?data.llm_engine.active_model:"built-in answers";$("modelTag").textContent=ai.cloud?"CLOUD AI":ai.model_connected||ollama?"LOCAL AI":"BUILT-IN";}catch{statusTitle.textContent="Waiting for local service";}}
   async function fetchEvents(){eventList.innerHTML='<div class="side-loading">Loading events…</div>';try{const res=await fetch("/api/events");if(!res.ok)throw 0;const rows=await res.json();const grouped=new Map();for(const event of rows){const key=event.name||event.event_name;if(!key)continue;if(!grouped.has(key))grouped.set(key,{name:key,category:event.category||"Live event",cities:[]});const item=grouped.get(key);if(event.city&&!item.cities.includes(event.city))item.cities.push(event.city);}eventList.replaceChildren();[...grouped.values()].slice(0,8).forEach(event=>{const button=document.createElement("button");button.className="event-link";button.type="button";const title=document.createElement("span");title.className="event-name";title.textContent=event.name;const meta=document.createElement("span");meta.className="event-meta";meta.textContent=[event.category,event.cities.join(" · ")||"India"].join(" · ");button.append(title,meta);button.addEventListener("click",()=>{input.value=`Tell me about ${event.name}: dates, venue, tickets, and booking link`;form.requestSubmit();});eventList.append(button);});if(!eventList.childElementCount)eventList.innerHTML='<div class="side-loading">No events to show yet</div>';}catch{eventList.innerHTML='<div class="side-loading">Events will appear when the service is ready</div>';}}
   $("refreshEventsBtn").addEventListener("click",fetchEvents);$("menuBtn").addEventListener("click",()=>sidebar.classList.toggle("open"));
   async function loadSeatPage() {

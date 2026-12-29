@@ -8,12 +8,29 @@ Enforces backend access control via DatabaseSecurityEngine.
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from app.config import DATA_DIR
 from app.core.db_security import DatabaseSecurityEngine, SecurityAccessDeniedError
 
 DB_PATH = DATA_DIR / "events.db"
+
+INDIA_TIME = timezone(timedelta(hours=5, minutes=30))
+
+
+def today_in_india() -> str:
+    """Today's date in India as YYYY-MM-DD, matching how event dates are stored."""
+    return datetime.now(INDIA_TIME).strftime("%Y-%m-%d")
+
+
+def mentions(text: str, terms) -> bool:
+    """True when text contains any term as whole words (plural allowed), so 'pass' never matches 'password'."""
+    return any(re.search(rf"\b{re.escape(term)}(?:s|es)?\b", text) for term in terms)
+
+
+COMPARE_TERMS = ["compare", "comparing", "comparison", "versus", "vs", "difference between"]
+CHEAPEST_TERMS = ["cheapest", "lowest", "least expensive"]
 
 VALID_INTENTS = {
     "SPECIFIC_DATE_EVENTS",
@@ -163,39 +180,43 @@ class EventDatabaseEngine:
 
     def find_event_name(self, query: str) -> Optional[str]:
         """Return a catalog event only when the query names it with a confident match."""
+        ranked = self._rank_event_names(query)
+        if not ranked or (len(ranked) > 1 and ranked[0][0] == ranked[1][0]):
+            return None
+        return ranked[0][1]
+
+    def _rank_event_names(self, query: str) -> List[Tuple[int, str]]:
+        """Return (score, name) for every catalog event the query plausibly names, best first."""
         try:
             result = DatabaseSecurityEngine.execute_safe_query(
                 self.db_path, "SELECT name FROM events"
             )
             events = [str(row["name"]) for row in result.get("data", [])]
         except Exception:
-            return None
+            return []
 
         q = re.sub(r"[^a-z0-9]+", " ", query.lower()).strip()
         if not q:
-            return None
+            return []
         skip = {
             "event", "events", "ticket", "tickets", "seat", "seats", "show", "tell", "about",
             "available", "availability", "the", "and", "for", "what", "when", "where", "time",
             "date", "link", "booking", "price", "details", "venue", "location", "capacity",
-            "international", "exhibition", "centre", "center", "garden", "academy", "2025", "2026",
+            "international", "exhibition", "centre", "center", "garden", "academy", "2025", "2026", "2027",
         }
         q_tokens = set(q.split())
         ranked = []
         for name in events:
             normalized = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
             if normalized and normalized in q:
-                return name
+                ranked.append((100 + len(normalized), name))
+                continue
             tokens = {token for token in normalized.split() if len(token) >= 3 and token not in skip}
             matched = tokens & q_tokens
             if len(matched) >= 2 or any(len(token) >= 7 for token in matched):
                 ranked.append((len(matched), name))
-        if not ranked:
-            return None
         ranked.sort(reverse=True)
-        if len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
-            return None
-        return ranked[0][1]
+        return ranked
 
     def execute_natural_query(self, user_query: str) -> Dict[str, Any]:
         """
@@ -262,6 +283,8 @@ class EventDatabaseEngine:
         llm_answer = self._generate_with_llm(user_query, intent, query_result["data"], response_text)
         if llm_answer:
             response_text = llm_answer
+        if llm_answer or intent not in {"LIST_ALL_EVENTS", "MONTH_EVENTS", "SPECIFIC_DATE_EVENTS"}:
+            response_text += self._ended_note(query_result["data"])
 
         return {
             "status": "SUCCESS",
@@ -288,8 +311,12 @@ class EventDatabaseEngine:
 
         # 1. Catalog-backed event name filter
         best_match_name = self.find_event_name(q_lower)
+        compared = [name for _, name in self._rank_event_names(q_lower)] if mentions(q_lower, COMPARE_TERMS) else []
 
-        if best_match_name:
+        if len(compared) > 1:
+            names = ", ".join("'" + name.replace("'", "''") + "'" for name in compared)
+            filters["event"] = f"e.name IN ({names})"
+        elif best_match_name:
             safe_name = best_match_name.replace("'", "''")
             filters["event"] = f"e.name = '{safe_name}'"
         else:
@@ -312,42 +339,37 @@ class EventDatabaseEngine:
         except Exception:
             db_locations = []
 
-        for loc in db_locations:
-            city = loc.get("city")
-            if city and city.lower() in q_lower:
-                safe_city = city.replace("'", "''")
-                filters["city"] = f"l.city LIKE '%{safe_city}%'"
-                break
-
-        # Fallback aliases for Indian cities
-        if "city" not in filters:
-            city_aliases = {
-                "bengaluru": "Bengaluru",
-                "bangalore": "Bengaluru",
-                "blr": "Bengaluru",
-                "hyderabad": "Hyderabad",
-                "hyd": "Hyderabad",
-                "mumbai": "Mumbai",
-                "bombay": "Mumbai",
-                "delhi": "New Delhi",
-                "new delhi": "New Delhi",
-                "noida": "New Delhi",
-                "chennai": "Chennai",
-                "madras": "Chennai",
-                "goa": "Goa",
-                "panaji": "Goa",
-            }
-            for alias, city in city_aliases.items():
-                if re.search(rf"\b{re.escape(alias)}\b", q_lower):
-                    filters["city"] = f"l.city LIKE '%{city}%'"
-                    break
+        # Every city named in the question is kept, so "Mumbai and Chennai" searches both.
+        city_names = {loc["city"].lower(): loc["city"] for loc in db_locations if loc.get("city")}
+        city_names.update({
+            "bengaluru": "Bengaluru",
+            "bangalore": "Bengaluru",
+            "blr": "Bengaluru",
+            "hyderabad": "Hyderabad",
+            "hyd": "Hyderabad",
+            "mumbai": "Mumbai",
+            "bombay": "Mumbai",
+            "delhi": "New Delhi",
+            "new delhi": "New Delhi",
+            "noida": "New Delhi",
+            "chennai": "Chennai",
+            "madras": "Chennai",
+            "goa": "Goa",
+            "panaji": "Goa",
+        })
+        cities = {city for alias, city in city_names.items() if re.search(rf"\b{re.escape(alias)}\b", q_lower)}
+        if cities:
+            filters["city"] = " OR ".join(
+                "l.city LIKE '%" + city.replace("'", "''") + "%'" for city in sorted(cities)
+            )
 
         # 3. Dynamic Venue Filter
         for loc in db_locations:
             v_name = loc.get("venue_name")
             if v_name:
                 first_word = v_name.split()[0].lower()
-                if len(first_word) >= 4 and first_word in q_lower:
+                # "India Expo Centre" must not match every question that mentions India.
+                if len(first_word) >= 4 and first_word != "india" and re.search(rf"\b{re.escape(first_word)}\b", q_lower):
                     safe_venue_token = v_name.split()[0].replace("'", "''")
                     filters["venue"] = f"l.venue_name LIKE '%{safe_venue_token}%'"
                     break
@@ -420,7 +442,7 @@ class EventDatabaseEngine:
         return filters
 
     def _combine_where_clauses(self, filters: Dict[str, str]) -> str:
-        clauses = [v for k, v in filters.items() if not k.startswith("_")]
+        clauses = [f"({v})" for k, v in filters.items() if not k.startswith("_")]
         if not clauses:
             return "1=1"
         return " AND ".join(clauses)
@@ -472,10 +494,10 @@ class EventDatabaseEngine:
         def uses(intent_name: str, keywords: List[str]) -> bool:
             if llm_intent:
                 return llm_intent == intent_name
-            return any(w in q_lower for w in keywords)
+            return mentions(q_lower, keywords)
 
         # 0. Specific Date Events (e.g. "any events on 25th nov", "events scheduled for nov 15", "events on 2026-11-20")
-        if filters.get("date") and not any(w in q_lower for w in ["seat", "ticket", "cost", "price", "link", "url", "where"]):
+        if filters.get("date") and not mentions(q_lower, ["seat", "ticket", "cost", "price", "link", "url", "where"]):
             intent = "SPECIFIC_DATE_EVENTS"
             sql = f"""
             SELECT 
@@ -500,7 +522,7 @@ class EventDatabaseEngine:
             return intent, sql
 
         # 0b. Month-only Events (e.g. "what events in november", "any events in dec")
-        if filters.get("month") and not filters.get("event") and not any(w in q_lower for w in ["seat", "ticket", "cost", "price", "link", "url", "where"]):
+        if filters.get("month") and not filters.get("event") and not mentions(q_lower, ["seat", "ticket", "cost", "price", "link", "url", "where"]):
             intent = "MONTH_EVENTS"
             sql = f"""
             SELECT 
@@ -562,6 +584,7 @@ class EventDatabaseEngine:
                 l.city,
                 l.state,
                 l.country,
+                s.event_date,
                 st.seat_code,
                 st.section,
                 st.row_num,
@@ -604,10 +627,28 @@ class EventDatabaseEngine:
         if uses("TICKET_AVAILABILITY", [
             "ticket", "tickets", "price", "prices", "cost", "how much", "cheapest",
             "cheap", "lowest", "affordable", "pass", "passes", "sold out", "admission",
-            "tier", "tiers", "vip pass", "rate"
-        ]):
+            "tier", "tiers", "vip pass", "rate", "cheaper", "pricing", "vip"
+        ]) or (not llm_intent and mentions(q_lower, COMPARE_TERMS)):
             intent = "TICKET_AVAILABILITY"
-            price_order = "ASC" if any(w in q_lower for w in ["cheapest", "lowest", "cheap", "affordable", "least"]) else "DESC"
+            cheapest_only = mentions(q_lower, CHEAPEST_TERMS) and not mentions(q_lower, COMPARE_TERMS)
+            if cheapest_only:
+                # One answer: the lowest price still on sale, preferring events that have not happened yet.
+                return intent, f"""
+                SELECT
+                    e.name AS event_name, l.venue_name, l.city, l.state, l.country, s.event_date,
+                    t.tier_name, t.price, t.currency, t.perks,
+                    a.tickets_available, a.tickets_sold, a.status AS availability_status,
+                    (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
+                FROM events e
+                JOIN event_schedules s ON e.event_id = s.event_id
+                JOIN event_locations l ON s.location_id = l.location_id
+                JOIN tickets t ON s.schedule_id = t.schedule_id
+                JOIN availability a ON t.ticket_id = a.ticket_id
+                WHERE {where_clause} AND a.tickets_available > 0
+                ORDER BY (s.event_date < '{today_in_india()}'), t.price
+                LIMIT 1
+                """
+            price_order = "ASC" if mentions(q_lower, ["cheap", "cheaper", "affordable", "cheapest", "lowest"]) else "DESC"
             sold_out_filter = "AND a.status = 'SOLD_OUT'" if "sold out" in q_lower else ""
             sql = f"""
             SELECT 
@@ -752,11 +793,14 @@ class EventDatabaseEngine:
             e.description,
             e.organizer,
             l.venue_name,
+            l.address,
             l.city,
             l.state,
             l.country,
+            l.capacity,
             s.event_date,
             s.start_time,
+            s.end_time,
             (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
         FROM events e
         JOIN event_schedules s ON e.event_id = s.event_id
@@ -765,6 +809,42 @@ class EventDatabaseEngine:
         ORDER BY s.event_date
         """
         return intent, sql
+
+    @staticmethod
+    def _ended_note(records: List[Dict[str, Any]]) -> str:
+        """Warn when an answer covers events whose date has passed."""
+        today = today_in_india()
+        ended = {
+            (r.get("event_name"), r["event_date"]) for r in records
+            if r.get("event_date") and r["event_date"] < today
+        }
+        if not ended:
+            return ""
+        listed = ", ".join(f"{name} ({date})" for name, date in sorted(ended, key=lambda item: item[1]))
+        return f"\n\n⚠️ **Already ended:** {listed}. Prices and availability are shown for reference only."
+
+    def _format_event_list(self, records: List[Dict[str, Any]], label: str = "") -> str:
+        """List events with upcoming ones first and past ones clearly separated."""
+        today = today_in_india()
+        upcoming = [r for r in records if r["event_date"] >= today]
+        ended = [r for r in records if r["event_date"] < today]
+        text = ""
+        for title, rows, is_ended in (("🗓️ Upcoming Events", upcoming, False), ("Already Ended", ended, True)):
+            if not rows:
+                if not is_ended:
+                    text += f"**No upcoming events are listed{label} right now.**\n\n"
+                continue
+            text += f"### {title}{label} ({len(rows)} found)\n\n"
+            for i, r in enumerate(rows, 1):
+                link_part = f" • [Book Tickets]({r['booking_url']})" if r.get("booking_url") and not is_ended else ""
+                text += (
+                    f"**{i}. {r['event_name']}** (`{r['category']}`)\n"
+                    f"• **Organizer:** {r['organizer']}\n"
+                    f"• **Location:** {r['venue_name']} ({self._loc_label(r)})\n"
+                    f"• **Date & Time:** {r['event_date']} at {r['start_time']}{link_part}\n"
+                    f"• **Overview:** {r['description']}\n\n"
+                )
+        return text.strip()
 
     @staticmethod
     def _loc_label(r: Dict[str, Any]) -> str:
@@ -808,19 +888,19 @@ class EventDatabaseEngine:
                     except Exception:
                         alt_events = []
 
-                resp = f"📅 **No events are scheduled for {parsed_date}, 2026.**\n\n"
+                resp = f"📅 **No events are scheduled for {parsed_date}.**\n\n"
                 if alt_events:
-                    resp += f"Here are upcoming events scheduled in **{month_name}**:\n\n"
+                    resp += f"Here are the events listed in **{month_name}**:\n\n"
                     for a in alt_events:
                         link = f" • [Book Tickets]({a['booking_url']})" if a.get("booking_url") else ""
                         resp += f"• **{a['name']}** on **{a['event_date']}** in {a['city']}, {a.get('state', '')}, India{link}\n"
                 else:
-                    resp += "You can ask **'What events are available?'** to view all scheduled dates across 2026."
+                    resp += "You can ask **'What events are available?'** to view all scheduled dates."
                 return resp
 
             parsed_month = filters.get("_parsed_month_name")
             if parsed_month:
-                return f"📅 **No events are scheduled in {parsed_month} 2026.** You can ask **'What events are available?'** to see all scheduled events."
+                return f"📅 **No events are scheduled in {parsed_month}.** You can ask **'What events are available?'** to see all scheduled events."
 
             return (
                 "No matching records were found in the database for your query. "
@@ -829,33 +909,11 @@ class EventDatabaseEngine:
 
         # Case 0: Specific Date Events
         if intent == "SPECIFIC_DATE_EVENTS":
-            date_label = filters.get("_parsed_date_str", records[0]['event_date'])
-            text = f"### 🗓️ Events Scheduled for **{date_label}, 2026** ({len(records)} found)\n\n"
-            for i, r in enumerate(records, 1):
-                link_part = f" • [Book Tickets]({r['booking_url']})" if r.get("booking_url") else ""
-                text += (
-                    f"**{i}. {r['event_name']}** (`{r['category']}`)\n"
-                    f"• **Organizer:** {r['organizer']}\n"
-                    f"• **Location:** {r['venue_name']} ({self._loc_label(r)})\n"
-                    f"• **Date & Time:** {r['event_date']} from {r['start_time']} to {r.get('end_time', 'End')}{link_part}\n"
-                    f"• **Overview:** {r['description']}\n\n"
-                )
-            return text.strip()
+            return self._format_event_list(records, f" on {filters.get('_parsed_date_str', records[0]['event_date'])}")
 
         # Case 0b: Month Events
         elif intent == "MONTH_EVENTS":
-            m_label = filters.get("_parsed_month_name", "that month")
-            text = f"### 🗓️ Upcoming Events in **{m_label} 2026** ({len(records)} found)\n\n"
-            for i, r in enumerate(records, 1):
-                link_part = f" • [Book Tickets]({r['booking_url']})" if r.get("booking_url") else ""
-                text += (
-                    f"**{i}. {r['event_name']}** (`{r['category']}`)\n"
-                    f"• **Organizer:** {r['organizer']}\n"
-                    f"• **Location:** {r['venue_name']} ({self._loc_label(r)})\n"
-                    f"• **Date & Time:** {r['event_date']} at {r['start_time']}{link_part}\n"
-                    f"• **Overview:** {r['description']}\n\n"
-                )
-            return text.strip()
+            return self._format_event_list(records, f" in {filters.get('_parsed_month_name', 'that month')}")
 
         # Case 1: Multi-location check
         elif intent == "MULTI_LOCATION_CHECK":
@@ -873,18 +931,10 @@ class EventDatabaseEngine:
 
         # Case 2: List All Available Events
         elif intent == "LIST_ALL_EVENTS":
-            text = f"### 🗓️ Upcoming Events in the Database ({len(records)} found)\n\n"
-            for i, r in enumerate(records, 1):
-                link_part = f" • [Book Tickets]({r['booking_url']})" if r.get("booking_url") else ""
-                text += (
-                    f"**{i}. {r['event_name']}** (`{r['category']}`)\n"
-                    f"• **Organizer:** {r['organizer']}\n"
-                    f"• **Location:** {r['venue_name']} ({self._loc_label(r)})\n"
-                    f"• **Date & Time:** {r['event_date']} at {r['start_time']}{link_part}\n"
-                    f"• **Overview:** {r['description']}\n\n"
-                )
-            text += "You can ask for tickets, seat codes, pricing, or venue details for any of these events!"
-            return text
+            return (
+                self._format_event_list(records)
+                + "\n\nYou can ask for tickets, seat codes, pricing, or venue details for any of these events!"
+            )
 
         # Case 3: Event Information & Background
         elif intent == "EVENT_DETAILS_INFO":
@@ -977,7 +1027,8 @@ class EventDatabaseEngine:
             if len(events_dict) == 1:
                 ev_name, ev_records = next(iter(events_dict.items()))
                 sample_r = ev_records[0]
-                text = f"### 🎟️ Ticket Availability for **{ev_name}**\n"
+                heading = "Cheapest Available Ticket" if len(ev_records) == 1 and mentions(query.lower(), CHEAPEST_TERMS) else "Ticket Availability"
+                text = f"### 🎟️ {heading} for **{ev_name}**\n"
                 text += f"**Venue:** {sample_r['venue_name']} ({self._loc_label(sample_r)}) | **Date:** {sample_r['event_date']}\n\n"
                 for r in ev_records:
                     status_icon = "🟢" if r["availability_status"] == "AVAILABLE" else ("🟡" if r["availability_status"] == "LIMITED" else "🔴")

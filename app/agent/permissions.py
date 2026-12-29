@@ -9,6 +9,7 @@ class PermissionTicket(BaseModel):
     tool_name: str
     args: Dict[str, Any]
     description: str
+    conversation_id: Optional[str] = None  # set when the chat user who asked may approve it
     risk_level: str  # "LOW", "MEDIUM", "HIGH", "CRITICAL"
     status: str = "PENDING"  # PENDING, APPROVED, REJECTED, EXECUTED, EXPIRED
     created_at: float = Field(default_factory=time.time)
@@ -30,13 +31,15 @@ class PermissionGatekeeper:
         tool_name: str,
         args: Dict[str, Any],
         description: str,
-        risk_level: str = "MEDIUM"
+        risk_level: str = "MEDIUM",
+        conversation_id: Optional[str] = None
     ) -> PermissionTicket:
         ticket = PermissionTicket(
             tool_name=tool_name,
             args=args,
             description=description,
-            risk_level=risk_level
+            risk_level=risk_level,
+            conversation_id=conversation_id
         )
         self._tickets[ticket.ticket_id] = ticket
         return ticket
@@ -84,7 +87,10 @@ class PermissionGatekeeper:
             return {"status": "ERROR", "message": f"Ticket is not approved (Current status: {ticket.status})."}
 
         try:
-            result = ToolRegistry.execute_mutating(ticket.tool_name, ticket.args, vector_store)
+            args = dict(ticket.args)
+            if ticket.conversation_id:
+                args["conversation_id"] = ticket.conversation_id
+            result = ToolRegistry.execute_mutating(ticket.tool_name, args, vector_store)
             ticket.status = "EXECUTED"
             return result
         except Exception as e:

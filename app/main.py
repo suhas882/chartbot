@@ -1,8 +1,8 @@
 import os
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Literal, Optional
 from uuid import UUID, uuid4
-from fastapi import FastAPI, UploadFile, File, HTTPException, Form
+from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -17,16 +17,23 @@ from app.core.vector_store import HybridVectorStore
 from app.core.llm import LocalLLMClient
 from app.agent.permissions import gatekeeper
 from app.agent.router import AgentRouter
+from app.agent.event_agent import EventAgent
+from app.core.cloud_llm import ToolCallingClient
 from app.core.db_security import DatabaseSecurityEngine
 from app.core.event_db import DB_PATH
+from app.core.auth import require_admin
+from app.core.files import safe_document_path
 from init_event_db import ensure_india_demo_database
 
 ensure_india_demo_database()
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 # Initialize core services
 vector_store = HybridVectorStore()
 llm_client = LocalLLMClient()
 router = AgentRouter(vector_store, llm_client)
+agent = EventAgent(router, ToolCallingClient.from_env())
 
 app = FastAPI(
     title="Chartbot",
@@ -64,6 +71,11 @@ class ApprovalRequest(BaseModel):
     ticket_id: str
     action: str  # "approve" or "reject"
 
+class ConfirmRequest(BaseModel):
+    ticket_id: str
+    conversation_id: UUID
+    action: Literal["approve", "reject"]
+
 class CreateEventRequest(BaseModel):
     name: str
     category: str = "Technology"
@@ -100,7 +112,13 @@ def get_health() -> Dict[str, Any]:
 
     return {
         "status": "ONLINE",
-        "local_only": LOCAL_ONLY_MODE,
+        "local_only": LOCAL_ONLY_MODE and not (agent.client and agent.client.is_cloud),
+        "agent": {
+            "model_connected": agent.client is not None,
+            "provider": agent.client.provider if agent.client else None,
+            "model": agent.client.model if agent.client else None,
+            "cloud": bool(agent.client and agent.client.is_cloud)
+        },
         "llm_engine": {
             "target_model": DEFAULT_LLM_MODEL,
             "ollama_available": ollama_info["available"],
@@ -195,7 +213,7 @@ def list_seats() -> List[Dict[str, Any]]:
     )
     return res.get("data", [])
 
-@app.post("/api/events/create")
+@app.post("/api/events/create", dependencies=[Depends(require_admin)])
 def create_event_endpoint(req: CreateEventRequest) -> Dict[str, Any]:
     """Administrative endpoint to register a new event across all 7 relational tables."""
     try:
@@ -238,22 +256,47 @@ def chat_endpoint(request: ChatRequest) -> Dict[str, Any]:
     if not request.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
     conversation_id = str(request.conversation_id or uuid4())
-    result = router.process_conversation_query(request.message, conversation_id)
+    result = agent.respond(request.message, conversation_id)
     return result
 
 @app.post("/api/chat/reset")
 def reset_chat_endpoint(request: ConversationResetRequest) -> Dict[str, str]:
-    router.clear_conversation(str(request.conversation_id))
+    agent.clear_conversation(str(request.conversation_id))
     return {"status": "SUCCESS"}
+
+@app.post("/api/chat/confirm")
+def confirm_action_endpoint(request: ConfirmRequest) -> Dict[str, Any]:
+    """Lets the chat user approve or reject a reservation proposed in their own conversation."""
+    ticket = gatekeeper.get_ticket(request.ticket_id)
+    if (
+        not ticket
+        or ticket.tool_name != "create_demo_reservation"
+        or ticket.conversation_id != str(request.conversation_id)
+    ):
+        raise HTTPException(status_code=404, detail="That request was not found.")
+    if request.action == "reject":
+        if not gatekeeper.reject_ticket(ticket.ticket_id):
+            raise HTTPException(status_code=409, detail="That request has expired or was already answered.")
+        return {"status": "REJECTED", "message": "Cancelled. Nothing was reserved."}
+    if not gatekeeper.approve_ticket(ticket.ticket_id):
+        raise HTTPException(status_code=409, detail="That request has expired or was already answered.")
+    result = gatekeeper.execute_ticket(ticket.ticket_id, vector_store)
+    if result["status"] != "SUCCESS":
+        raise HTTPException(status_code=409, detail=result["message"])
+    return {"status": "APPROVED", "message": result["message"]}
 
 @app.get("/api/documents")
 def list_documents() -> List[Dict[str, Any]]:
     return vector_store.list_documents()
 
-@app.post("/api/documents/upload")
+@app.post("/api/documents/upload", dependencies=[Depends(require_admin)])
 async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
     supported_extensions = [".pdf", ".txt", ".md", ".docx"]
-    file_ext = Path(file.filename).suffix.lower()
+    try:
+        target_path = safe_document_path(file.filename)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    file_ext = target_path.suffix.lower()
     
     if file_ext not in supported_extensions:
         raise HTTPException(
@@ -262,8 +305,10 @@ async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
         )
 
     # Save to RAW_DOCS_DIR
-    target_path = RAW_DOCS_DIR / file.filename
-    content_bytes = await file.read()
+    content_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File is too large. The limit is 10 MB.")
+    previous_bytes = target_path.read_bytes() if target_path.exists() else None
     with open(target_path, "wb") as f:
         f.write(content_bytes)
 
@@ -281,14 +326,22 @@ async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
             "message": f"Successfully indexed '{file.filename}' into local vector database."
         }
     except Exception as e:
-        if target_path.exists():
-            target_path.unlink()
+        # Undo the save: restore the earlier version of the file, or remove the new one.
+        if previous_bytes is not None:
+            target_path.write_bytes(previous_bytes)
+        else:
+            target_path.unlink(missing_ok=True)
+        if isinstance(e, HTTPException):
+            raise
         raise HTTPException(status_code=500, detail=f"Ingestion failed: {str(e)}")
 
-@app.delete("/api/documents/{filename}")
+@app.delete("/api/documents/{filename}", dependencies=[Depends(require_admin)])
 def delete_document(filename: str) -> Dict[str, Any]:
+    try:
+        raw_path = safe_document_path(filename)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     purged_chunks = vector_store.delete_document(filename)
-    raw_path = RAW_DOCS_DIR / filename
     if raw_path.exists():
         raw_path.unlink()
     return {
@@ -298,11 +351,11 @@ def delete_document(filename: str) -> Dict[str, Any]:
         "message": f"Purged all vector chunks and files for '{filename}'."
     }
 
-@app.get("/api/agent/tickets")
+@app.get("/api/agent/tickets", dependencies=[Depends(require_admin)])
 def list_tickets() -> List[Dict[str, Any]]:
     return [t.dict() for t in gatekeeper.list_pending()]
 
-@app.post("/api/agent/approve")
+@app.post("/api/agent/approve", dependencies=[Depends(require_admin)])
 def handle_approval(request: ApprovalRequest) -> Dict[str, Any]:
     ticket = gatekeeper.get_ticket(request.ticket_id)
     if not ticket:

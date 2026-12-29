@@ -186,6 +186,8 @@ sudo certbot --nginx -d yourdomain.com
    - **Environment Variables:**
      - `LOCAL_ONLY_MODE=true`
      - `OLLAMA_HOST=http://127.0.0.1:11434` (If using external Ollama)
+     - `GROQ_API_KEY` or `GEMINI_API_KEY` (Connects the event agent to a cloud model)
+     - `ADMIN_API_KEY` (A long random value; unlocks admin endpoints)
 
 ---
 
@@ -195,5 +197,8 @@ sudo certbot --nginx -d yourdomain.com
 | :--- | :--- | :--- |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | Address of the local Ollama daemon |
 | `LLM_MODEL` | `llama3.2:3b` | Target open-source model name in Ollama |
-| `LOCAL_ONLY_MODE` | `true` | When true, zero external cloud endpoints are queried |
+| `LOCAL_ONLY_MODE` | `true` | Shown in the health check. Setting a Groq or Gemini key sends chat messages to that provider |
+| `GROQ_API_KEY` / `GEMINI_API_KEY` | not set | Connects the event agent to a cloud model |
+| `AGENT_PROVIDER` | `auto` | `auto`, `groq`, `gemini` or `ollama` |
+| `ADMIN_API_KEY` | not set | Required in the `X-Admin-Key` header for admin endpoints, which are disabled without it |
 | `ENABLE_PII_SCRUBBING` | `true` | Sanitizes emails, phones, SSNs before vector storage |

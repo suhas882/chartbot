@@ -116,7 +116,7 @@ def init_database():
     INSERT INTO events (event_id, name, category, description, organizer)
     VALUES (?, ?, ?, ?, ?)
     """, [
-        (1, "Global AI & Tech Summit 2026", "Technology", "Premier conference uniting Indian enterprise AI leaders, generative agents, and machine learning researchers.", "OpenTech India Alliance"),
+        (1, "Global AI & Tech Summit 2027", "Technology", "Premier conference uniting Indian enterprise AI leaders, generative agents, and machine learning researchers.", "OpenTech India Alliance"),
         (2, "Neon Nights Music & Jazz Festival", "Music & Arts", "Three days of jazz fusion, soul, and contemporary rhythm at Jio World Garden.", "Starline Entertainment India"),
         (3, "Cybersecurity & Cloud Defense Expo", "Technology", "National summit on zero-trust architecture, threat hunting, and infrastructure protection.", "CyberGuard Institute India"),
         (4, "World Symphony Gala", "Classical Music", "The Madras Philharmonic performing Beethoven, Brahms, and contemporary concertos.", "Symphonic Arts Foundation"),
@@ -139,12 +139,12 @@ def init_database():
     INSERT INTO event_schedules (schedule_id, event_id, location_id, event_date, start_time, end_time, doors_open, status)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     """, [
-        (1, 1, 1, "2026-11-15", "09:00 AM", "06:00 PM", "08:00 AM", "SCHEDULED"),
-        (2, 1, 2, "2026-12-05", "09:00 AM", "06:00 PM", "08:00 AM", "SCHEDULED"),
-        (3, 2, 3, "2026-11-20", "05:00 PM", "11:30 PM", "04:00 PM", "SCHEDULED"),
-        (4, 3, 4, "2026-11-28", "08:30 AM", "05:00 PM", "07:30 AM", "SCHEDULED"),
-        (5, 4, 5, "2026-12-18", "07:30 PM", "10:15 PM", "06:45 PM", "SCHEDULED"),
-        (6, 5, 6, "2026-12-12", "11:00 AM", "08:00 PM", "10:00 AM", "SCHEDULED"),
+        (1, 1, 1, "2027-02-21", "09:00 AM", "06:00 PM", "08:00 AM", "SCHEDULED"),
+        (2, 1, 2, "2027-03-13", "09:00 AM", "06:00 PM", "08:00 AM", "SCHEDULED"),
+        (3, 2, 3, "2027-02-26", "05:00 PM", "11:30 PM", "04:00 PM", "SCHEDULED"),
+        (4, 3, 4, "2027-03-06", "08:30 AM", "05:00 PM", "07:30 AM", "SCHEDULED"),
+        (5, 4, 5, "2027-03-26", "07:30 PM", "10:15 PM", "06:45 PM", "SCHEDULED"),
+        (6, 5, 6, "2027-03-20", "11:00 AM", "08:00 PM", "10:00 AM", "SCHEDULED"),
     ])
 
     cursor.executemany("""
@@ -225,12 +225,12 @@ def init_database():
     INSERT INTO event_urls (url_id, event_id, schedule_id, url_type, url, label)
     VALUES (?, ?, ?, ?, ?, ?)
     """, [
-        (1, 1, 1, "ticket_booking", "https://events.example.com/ai-summit-2026-bengaluru/tickets", "Book AI Summit (Bengaluru) Tickets"),
-        (2, 1, 1, "official_site", "https://events.example.com/ai-summit-2026-bengaluru", "Official AI Summit Bengaluru Portal"),
-        (3, 1, 1, "venue_map", "https://events.example.com/ai-summit-2026-bengaluru/seat-map", "Bengaluru Seat Map"),
-        (4, 1, 2, "ticket_booking", "https://events.example.com/ai-summit-2026-hyderabad/tickets", "Book AI Summit (Hyderabad) Tickets"),
-        (5, 1, 2, "official_site", "https://events.example.com/ai-summit-2026-hyderabad", "Official AI Summit Hyderabad Portal"),
-        (6, 1, 2, "venue_map", "https://events.example.com/ai-summit-2026-hyderabad/seat-map", "Hyderabad Seat Map"),
+        (1, 1, 1, "ticket_booking", "https://events.example.com/ai-summit-2027-bengaluru/tickets", "Book AI Summit (Bengaluru) Tickets"),
+        (2, 1, 1, "official_site", "https://events.example.com/ai-summit-2027-bengaluru", "Official AI Summit Bengaluru Portal"),
+        (3, 1, 1, "venue_map", "https://events.example.com/ai-summit-2027-bengaluru/seat-map", "Bengaluru Seat Map"),
+        (4, 1, 2, "ticket_booking", "https://events.example.com/ai-summit-2027-hyderabad/tickets", "Book AI Summit (Hyderabad) Tickets"),
+        (5, 1, 2, "official_site", "https://events.example.com/ai-summit-2027-hyderabad", "Official AI Summit Hyderabad Portal"),
+        (6, 1, 2, "venue_map", "https://events.example.com/ai-summit-2027-hyderabad/seat-map", "Hyderabad Seat Map"),
         (7, 2, 3, "ticket_booking", "https://events.example.com/neon-nights-jazz-mumbai/tickets", "Book Neon Nights Jazz Festival Tickets"),
         (8, 2, 3, "venue_map", "https://events.example.com/neon-nights-jazz-mumbai/seat-map", "View Jio World Garden Seat Map"),
         (9, 3, 4, "ticket_booking", "https://events.example.com/cyber-defense-expo-delhi/register", "Register for Cybersecurity & Cloud Defense Expo"),
@@ -245,7 +245,7 @@ def init_database():
     ])
 
     conn.commit()
-    cursor.execute("PRAGMA user_version = 2")
+    cursor.execute("PRAGMA user_version = 3")
     conn.commit()
     conn.close()
     print(f"[SUCCESS] India demo database initialized at: {DB_PATH}")
@@ -281,7 +281,7 @@ def ensure_india_demo_database() -> bool:
                 {row[1] for row in conn.execute(f"PRAGMA table_info({table})")} == columns
                 for table, columns in expected_columns.items()
             )
-            if schema_version == 2 and tables == required_tables and has_current_columns and countries == {"India"}:
+            if schema_version == 3 and tables == required_tables and has_current_columns and countries == {"India"}:
                 return False
         except sqlite3.Error:
             pass
