@@ -39,6 +39,13 @@ class ToolRegistry:
                 "quantity": {"type": "integer", "description": "Number of tickets."}
             }
         },
+        "cancel_demo_reservation": {
+            "type": "MUTATING",
+            "description": "Releases a demo ticket hold.",
+            "parameters": {
+                "hold_id": {"type": "integer", "description": "Hold to release."}
+            }
+        },
         "purge_document_record": {
             "type": "MUTATING",
             "description": "Permanently deletes a document file and purges all its vectors from ChromaDB.",
@@ -94,6 +101,11 @@ class ToolRegistry:
                 "message": f"Reserved (demo): {hold['summary']}, ₹{hold['total']:,.0f}. Reference {hold['reference']}, held for 30 minutes.",
                 **hold
             }
+
+        elif tool_name == "cancel_demo_reservation":
+            from app.core.reservations import cancel_hold
+            hold = cancel_hold(args["conversation_id"], args["hold_id"])
+            return {"status": "SUCCESS", "message": f"Cancelled {hold['reference']}: {hold['summary']}."}
 
         elif tool_name == "purge_document_record":
             filename = args.get("filename", "")

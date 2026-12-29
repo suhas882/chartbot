@@ -45,12 +45,12 @@ document.addEventListener("DOMContentLoaded", () => {
       for (const step of data.steps) { const item = document.createElement("span"); item.textContent = `✓ ${step}`; steps.append(item); }
       main.insertBefore(steps, main.querySelector(".message-body"));
     }
-    if (data.action_proposed?.tool_name === "create_demo_reservation") main.append(approvalCard(data.action_proposed));
+    for (const action of data.actions_proposed || []) main.append(approvalCard(action));
     scrollConversationToLatest();
   }
   function approvalCard(action) {
     const owner = conversationId, card = document.createElement("div"); card.className = "approval-card";
-    const title = document.createElement("strong"); title.textContent = "Approve this demo reservation?";
+    const title = document.createElement("strong"); title.textContent = action.tool_name === "cancel_demo_reservation" ? "Cancel this demo reservation?" : "Approve this demo reservation?";
     const detail = document.createElement("p"); detail.textContent = action.description;
     const buttons = document.createElement("div"); buttons.className = "approval-actions";
     const status = document.createElement("p"); status.className = "approval-status"; status.setAttribute("role", "status");

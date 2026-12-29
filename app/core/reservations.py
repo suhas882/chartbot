@@ -63,6 +63,17 @@ def _tiers(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
     return rows
 
 
+def apply_holds(rows: List[Dict[str, Any]], id_key: str, status_key: str) -> None:
+    """Take active demo holds off ticket rows read straight from the event database."""
+    with closing(_connect()) as conn:
+        held = _held(conn)
+    for row in rows:
+        if held.get(row[id_key]):
+            row["tickets_available"] = max(0, row["tickets_available"] - held[row[id_key]])
+            if row["tickets_available"] == 0:
+                row[status_key] = "SOLD_OUT"
+
+
 def list_tiers() -> List[Dict[str, Any]]:
     """Every ticket tier, with active demo holds already taken off the availability."""
     with closing(_connect()) as conn:
@@ -116,6 +127,16 @@ def create_hold(conversation_id: str, tier_id: int, quantity: int) -> Dict[str, 
     return {"reference": f"DEMO-{cursor.lastrowid:04d}", "summary": summary, "total": total}
 
 
+def cancel_hold(conversation_id: str, hold_id: int) -> Dict[str, Any]:
+    """Release a hold made in the same conversation."""
+    hold = next((h for h in list_holds(conversation_id) if h["hold_id"] == hold_id), None)
+    if hold is None:
+        raise ValueError("That reservation was not found or has expired.")
+    with closing(_connect()) as conn:
+        conn.execute("DELETE FROM holds WHERE hold_id = ? AND conversation_id = ?", (hold_id, conversation_id))
+    return hold
+
+
 def list_holds(conversation_id: str) -> List[Dict[str, Any]]:
     """Active demo holds made in this conversation only."""
     with closing(_connect()) as conn:
@@ -125,6 +146,7 @@ def list_holds(conversation_id: str) -> List[Dict[str, Any]]:
         ).fetchall()
     return [
         {
+            "hold_id": r["hold_id"],
             "reference": f"DEMO-{r['hold_id']:04d}",
             "summary": r["summary"],
             "total": r["total"],

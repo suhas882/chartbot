@@ -22,6 +22,7 @@ from app.core.cloud_llm import ToolCallingClient
 from app.core.db_security import DatabaseSecurityEngine
 from app.core.event_db import DB_PATH
 from app.core.auth import require_admin
+from app.core.reservations import apply_holds
 from app.core.files import safe_document_path
 from init_event_db import ensure_india_demo_database
 
@@ -33,7 +34,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 vector_store = HybridVectorStore()
 llm_client = LocalLLMClient()
 router = AgentRouter(vector_store, llm_client)
-agent = EventAgent(router, ToolCallingClient.from_env())
+agent = EventAgent(router, ToolCallingClient.all_from_env())
 
 app = FastAPI(
     title="Chartbot",
@@ -186,6 +187,7 @@ def get_seats_page(event_id: int, schedule_id: int) -> Dict[str, Any]:
             WHERE t.schedule_id = {schedule_id}
             ORDER BY t.price LIMIT 25"""
     ).get("data", [])
+    apply_holds(tickets, "ticket_id", "status")
     seats = DatabaseSecurityEngine.execute_safe_query(
         DB_PATH,
         f"""SELECT seat_code, section, row_num, seat_number, tier_name, is_accessible
@@ -266,18 +268,18 @@ def reset_chat_endpoint(request: ConversationResetRequest) -> Dict[str, str]:
 
 @app.post("/api/chat/confirm")
 def confirm_action_endpoint(request: ConfirmRequest) -> Dict[str, Any]:
-    """Lets the chat user approve or reject a reservation proposed in their own conversation."""
+    """Lets the chat user approve or reject a reservation or cancellation proposed in their own conversation."""
     ticket = gatekeeper.get_ticket(request.ticket_id)
     if (
         not ticket
-        or ticket.tool_name != "create_demo_reservation"
+        or ticket.tool_name not in {"create_demo_reservation", "cancel_demo_reservation"}
         or ticket.conversation_id != str(request.conversation_id)
     ):
         raise HTTPException(status_code=404, detail="That request was not found.")
     if request.action == "reject":
         if not gatekeeper.reject_ticket(ticket.ticket_id):
             raise HTTPException(status_code=409, detail="That request has expired or was already answered.")
-        return {"status": "REJECTED", "message": "Cancelled. Nothing was reserved."}
+        return {"status": "REJECTED", "message": "OK, nothing was changed."}
     if not gatekeeper.approve_ticket(ticket.ticket_id):
         raise HTTPException(status_code=409, detail="That request has expired or was already answered.")
     result = gatekeeper.execute_ticket(ticket.ticket_id, vector_store)

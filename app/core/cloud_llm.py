@@ -4,7 +4,7 @@ import json
 import os
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from app.config import DEFAULT_LLM_MODEL, OLLAMA_HOST
 
@@ -21,20 +21,21 @@ class ToolCallingClient:
         self._api_key = api_key
 
     @classmethod
-    def from_env(cls) -> Optional["ToolCallingClient"]:
-        """Pick a provider from AGENT_PROVIDER, or from whichever key is set. None means no agent model."""
+    def all_from_env(cls) -> List["ToolCallingClient"]:
+        """Models to try in order, from AGENT_PROVIDER and the keys that are set. Empty means no agent model."""
         groq = os.getenv("GROQ_API_KEY", "").strip()
         gemini = os.getenv("GEMINI_API_KEY", "").strip()
+        clients = []
         choice = os.getenv("AGENT_PROVIDER", "auto").strip().lower()
         if choice in ("auto", "groq") and groq:
-            return cls("Groq", "https://api.groq.com/openai/v1/chat/completions",
-                       os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"), groq)
+            clients.append(cls("Groq", "https://api.groq.com/openai/v1/chat/completions",
+                               os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"), groq))
         if choice in ("auto", "gemini") and gemini:
-            return cls("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                       os.getenv("GEMINI_MODEL", "gemini-helium"), gemini)
+            clients.append(cls("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                               os.getenv("GEMINI_MODEL", "gemini-helium"), gemini))
         if choice == "ollama":
-            return cls("Ollama", f"{OLLAMA_HOST}/v1/chat/completions", DEFAULT_LLM_MODEL)
-        return None
+            clients.append(cls("Ollama", f"{OLLAMA_HOST}/v1/chat/completions", DEFAULT_LLM_MODEL))
+        return clients
 
     @property
     def is_cloud(self) -> bool:
