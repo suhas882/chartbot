@@ -25,11 +25,29 @@ document.addEventListener("DOMContentLoaded", () => {
     safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/seats\?[^\s)]+)\)/g, '<a class="chat-event-link" href="$2" target="_self" rel="noopener noreferrer">$1 ↗</a>');
     safe = safe.replace(/(^|[\s>])(https?:\/\/[^\s<]+)/g, '$1<a class="chat-event-link" href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
     safe = safe.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g,"<code>$1</code>").replace(/^#{1,4}\s+(.+)$/gm,"<strong>$1</strong>");
-    return safe.split(/\n{2,}/).map(block => {
-      const lines = block.split("\n");
-      if (lines.every(line => /^\s*[-•*]\s+/.test(line))) return "<ul>" + lines.map(line => `<li>${line.replace(/^\s*[-•*]\s+/,"")}</li>`).join("") + "</ul>";
+    return safe.split(/\n{2,}/).map(renderBlock).join("");
+  }
+  // Groups neighbouring lines of the same kind, so a list or table can follow a line of text.
+  function renderBlock(block) {
+    const kindOf = line => /^\s*[-•*]\s+/.test(line) ? "list" : /^\s*\|.*\|\s*$/.test(line) ? "table" : "text";
+    const groups = [];
+    block.split("\n").filter(line => line.trim()).forEach(line => {
+      const kind = kindOf(line), last = groups[groups.length - 1];
+      if (last?.kind === kind) last.lines.push(line); else groups.push({ kind, lines: [line] });
+    });
+    return groups.map(({ kind, lines }) => {
+      if (kind === "list") return "<ul>" + lines.map(line => `<li>${line.replace(/^\s*[-•*]\s+/,"")}</li>`).join("") + "</ul>";
+      if (kind === "table") return renderTable(lines);
       return `<p>${lines.join("<br>")}</p>`;
     }).join("");
+  }
+  function renderTable(lines) {
+    const rows = lines.map(line => line.trim().slice(1, -1).split("|").map(cell => cell.trim()));
+    const isRule = row => row.every(cell => /^:?[-‐‑–]+:?$/.test(cell));
+    const hasHead = rows.length > 1 && isRule(rows[1]);
+    const html = (row, tag) => "<tr>" + row.map(cell => `<${tag}>${cell}</${tag}>`).join("") + "</tr>";
+    const body = rows.slice(hasHead ? 2 : 0).filter(row => !isRule(row)).map(row => html(row, "td")).join("");
+    return `<div class="table-wrap"><table>${hasHead ? `<thead>${html(rows[0], "th")}</thead>` : ""}<tbody>${body}</tbody></table></div>`;
   }
   function addMessage(role, text, loading = false) {
     const row = document.createElement("article"); row.className = `message ${role}-msg`;
