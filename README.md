@@ -167,7 +167,7 @@ Demo holds last 30 minutes, take no payment, and are stored in `data/reservation
 | Variable | Purpose |
 | :--- | :--- |
 | `GROQ_API_KEY` | Use Groq. Model: `GROQ_MODEL`, default `openai/gpt-oss-120b` |
-| `GEMINI_API_KEY` | Use Gemini. Model: `GEMINI_MODEL`, default `gemini-helium` |
+| `GEMINI_API_KEY` | Use Gemini. Model: `GEMINI_MODEL`, default `gemini-helium`, with `GEMINI_BACKUP_MODEL` (default `gemini-3.8-flash`) if it fails. `GEMINI_THINKING` sets the thinking level, default `low` |
 | `AGENT_PROVIDER` | `auto` (default), `groq`, `gemini` or `ollama`. With both keys set, `auto` uses Groq first and Gemini as backup |
 | `ADMIN_API_KEY` | Unlocks event creation, document upload/delete and admin approvals through the `X-Admin-Key` header. These are disabled when it is not set. |
 

@@ -22,7 +22,8 @@ from app.core.reservations import MAX_QUANTITY
 logger = logging.getLogger("chartbot.agent")
 
 MAX_STEPS = 6
-MAX_SECONDS = 60
+MAX_SECONDS = 75  # for the whole reply, including any backup model
+CALL_SECONDS = 30
 HISTORY_MESSAGES = 12
 MAX_CONVERSATIONS = 1000
 
@@ -87,13 +88,14 @@ class EventAgent:
             return self.router.process_conversation_query(message, conversation_id)
 
         notice = ""
+        deadline = time.monotonic() + MAX_SECONDS
         for client in self.clients:
             tools = self._tools(conversation_id)
             try:
-                return self._run_model(client, message, conversation_id, tools)
+                return self._run_model(client, message, conversation_id, tools, deadline)
             except ModelUnavailable as e:
-                logger.warning("Agent model unavailable: %s", e)
-                notice = "The AI model is unavailable right now, so this is a built-in answer."
+                logger.warning("Agent model %s unavailable: %s", client.model, e)
+                notice = f"{client.provider} {e.reason}, so this is a built-in answer."
                 if tools.proposals:
                     return self._result("Please review the request below.", tools, "Built-in planner", notice)
 
@@ -120,7 +122,7 @@ class EventAgent:
     # ---- Model-driven loop ----
 
     def _run_model(self, client: ToolCallingClient, message: str, conversation_id: str,
-                   tools: EventTools) -> Dict[str, Any]:
+                   tools: EventTools, deadline: float) -> Dict[str, Any]:
         clean, _ = PIIScrubber.scrub(message)
         history = self._history.get(conversation_id, [])
         messages: List[Dict[str, Any]] = [
@@ -131,12 +133,11 @@ class EventAgent:
         # Drafts sent back for correction are left out, so they cannot vouch for their own prices.
         evidence = [m["content"] for m in messages[1:]]
         corrected = False
-        deadline = time.monotonic() + MAX_SECONDS
         for _ in range(MAX_STEPS):
             remaining = deadline - time.monotonic()
             if remaining <= 1:
                 break
-            reply = client.chat(messages, TOOL_SCHEMAS, timeout=min(25, remaining))
+            reply = client.chat(messages, TOOL_SCHEMAS, timeout=min(CALL_SECONDS, remaining))
             calls = reply.get("tool_calls") or []
             if not calls:
                 text = (reply.get("content") or "").strip()
@@ -162,7 +163,7 @@ class EventAgent:
                 content = json.dumps(output, ensure_ascii=False)
                 evidence.append(content)
                 messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": content})
-        raise ModelUnavailable("no answer within the step or time limit")
+        raise ModelUnavailable("no answer within the step or time limit", "took too long to answer")
 
     def _remember(self, conversation_id: str, history: List[Dict[str, str]], question: str, answer: str) -> None:
         updated = [*history, {"role": "user", "content": question}, {"role": "assistant", "content": answer}]

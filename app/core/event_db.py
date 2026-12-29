@@ -516,7 +516,7 @@ class EventDatabaseEngine:
                 s.event_date,
                 s.start_time,
                 s.end_time,
-                (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
+                (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
             FROM events e
             JOIN event_schedules s ON e.event_id = s.event_id
             JOIN event_locations l ON s.location_id = l.location_id
@@ -541,7 +541,7 @@ class EventDatabaseEngine:
                 s.event_date,
                 s.start_time,
                 s.end_time,
-                (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
+                (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
             FROM events e
             JOIN event_schedules s ON e.event_id = s.event_id
             JOIN event_locations l ON s.location_id = l.location_id
@@ -700,7 +700,7 @@ class EventDatabaseEngine:
                 l.country,
                 s.event_date,
                 s.start_time,
-                (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
+                (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
             FROM events e
             JOIN event_schedules s ON e.event_id = s.event_id
             JOIN event_locations l ON s.location_id = l.location_id
@@ -731,8 +731,8 @@ class EventDatabaseEngine:
                 s.event_date,
                 s.start_time,
                 s.end_time,
-                (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'official_site' LIMIT 1) AS official_url,
-                (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
+                (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'official_site' LIMIT 1) AS official_url,
+                (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
             FROM events e
             JOIN event_schedules s ON e.event_id = s.event_id
             JOIN event_locations l ON s.location_id = l.location_id
@@ -756,7 +756,7 @@ class EventDatabaseEngine:
                 l.capacity,
                 s.event_date,
                 s.start_time,
-                (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
+                (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
             FROM events e
             JOIN event_schedules s ON e.event_id = s.event_id
             JOIN event_locations l ON s.location_id = l.location_id
@@ -780,7 +780,7 @@ class EventDatabaseEngine:
                 s.start_time,
                 s.end_time,
                 s.doors_open,
-                (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
+                (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
             FROM events e
             JOIN event_schedules s ON e.event_id = s.event_id
             JOIN event_locations l ON s.location_id = l.location_id
@@ -806,7 +806,7 @@ class EventDatabaseEngine:
             s.event_date,
             s.start_time,
             s.end_time,
-            (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
+            (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
         FROM events e
         JOIN event_schedules s ON e.event_id = s.event_id
         JOIN event_locations l ON s.location_id = l.location_id
@@ -881,7 +881,7 @@ class EventDatabaseEngine:
                             self.db_path,
                             f"""
                             SELECT e.name, l.city, l.state, s.event_date,
-                                   (SELECT u.url FROM event_urls u WHERE u.event_id = e.event_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
+                                   (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
                             FROM events e
                             JOIN event_schedules s ON e.event_id = s.event_id
                             JOIN event_locations l ON s.location_id = l.location_id

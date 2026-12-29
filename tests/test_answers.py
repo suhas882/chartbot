@@ -30,6 +30,9 @@ def test_whole_word_matching():
     ("How much is a VIP pass?", "EVENT_DB_QUERY"),
     ("Show seats in Mumbai", "EVENT_DB_QUERY"),
     ("Tell me about Neon Nights", "EVENT_DB_QUERY"),
+    ("Hello! What can you help me with?", "CONVERSATIONAL"),
+    ("hi", "CONVERSATIONAL"),
+    ("Hello, what events are on?", "EVENT_DB_QUERY"),
 ])
 def test_routing(question, intent):
     router = AgentRouter(vector_store=None, llm_client=None)
@@ -96,3 +99,8 @@ def test_general_question_is_not_tied_to_the_last_event():
     follow_up = router.process_conversation_query("How much are tickets?", "c1")
     assert cities(follow_up) == {"Mumbai"}
     assert len(cities(router.process_conversation_query("What events are upcoming?", "c1"))) == 6
+
+
+def test_each_city_gets_its_own_booking_link(ask):
+    links = {r["city"]: r["booking_url"] for r in ask("What events are upcoming?")["records"]}
+    assert "hyderabad" in links["Hyderabad"] and "bengaluru" in links["Bengaluru"]
