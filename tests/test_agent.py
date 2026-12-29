@@ -85,7 +85,7 @@ def test_endless_tool_calls_stop_and_fall_back():
 def test_model_failure_falls_back_with_a_notice():
     agent, _ = make_agent(ModelUnavailable("down"))
     result = agent.respond("Tickets for Neon Nights", "c")
-    assert "unavailable" in result["notice"] and "₹2,499" in result["response"]
+    assert "built-in answer" in result["notice"] and "₹2,499" in result["response"]
 
 
 def test_personal_details_are_removed_and_history_is_kept_per_conversation():
@@ -117,9 +117,10 @@ def test_provider_selection(monkeypatch):
     providers = lambda: [c.provider for c in ToolCallingClient.all_from_env()]
     assert providers() == []
     monkeypatch.setenv("GEMINI_API_KEY", "x")
-    assert providers() == ["Gemini"]
+    assert providers() == ["Gemini", "Gemini"]
+    assert [c.model for c in ToolCallingClient.all_from_env()] == ["gemini-helium", "gemini-3.8-flash"]
     monkeypatch.setenv("GROQ_API_KEY", "x")
-    assert providers() == ["Groq", "Gemini"]
+    assert providers() == ["Groq", "Gemini", "Gemini"]
     monkeypatch.setenv("AGENT_PROVIDER", "ollama")
     assert providers() == ["Ollama"]
 
@@ -332,3 +333,8 @@ def test_holds_show_in_every_view(client):
     assert (vip["tickets_available"], vip["status"]) == (0, "SOLD_OUT")
     chat = client.post("/api/chat", json={"message": "Tickets for Neon Nights"}).json()["records"]
     assert next(r for r in chat if r["tier_id"] == NEON_VIP)["availability_status"] == "SOLD_OUT"
+
+
+def test_notice_says_why_the_model_failed():
+    agent, _ = make_agent(ModelUnavailable("HTTP 429", "has reached its usage limit"))
+    assert agent.respond("Tickets for Neon Nights", "c")["notice"].startswith("Test has reached its usage limit")

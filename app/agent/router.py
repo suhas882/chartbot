@@ -85,7 +85,7 @@ class AgentRouter:
             return "EVENT_DB_QUERY"
 
         # Greetings & identity
-        if q_lower in ["hi", "hello", "hey", "greetings", "help", "who are you", "what can you do"]:
+        if re.fullmatch(r"(?:(?:hi|hello|hey|greetings|help)\b[\s!,.]*)?(?:there[\s!,.]*)?(?:who are you|what can you (?:do|help(?: me)?(?: with)?))?[\s?!.]*", q_lower):
             return "CONVERSATIONAL"
 
         # Mutating tool: Purge document
@@ -136,16 +136,15 @@ class AgentRouter:
         docs = self.vector_store.list_documents()
         doc_count = len(docs)
         text = (
-            "Hello! I am your privacy-first AI Assistant equipped with **Direct Relational Database Access** "
-            "and **Grounded Document RAG**.\n\n"
-            "**Key Capabilities:**\n"
-            "• **Live Event & Ticket Queries**: Ask about ticket availability, seat codes/details, venue dates, multi-location events, and get clickable booking URLs.\n"
-            "• **Strict Backend Access Control**: Zero-trust table and column whitelisting enforced at the backend engine to prevent unauthorized access to sensitive financials or customer PII.\n"
-            "• **Document RAG (ChromaDB + BM25)**: Query internal policies, security frameworks, or uploaded enterprise files.\n"
-            "• **100% Local Inference**: Zero cloud telemetry or data leakage.\n\n"
-            f"Currently, live events in **India** are indexed in the relational database, and **{doc_count} document(s)** are in the local vector store. "
-            "How can I assist you today?"
+            "Hello! I can help you with events across India. Try asking me to:\n\n"
+            "- **Find events**: “What events are coming up in March?”\n"
+            "- **Work to a budget**: “I have ₹5,000 for 2 people. Compare Mumbai and Chennai”\n"
+            "- **Plan several events**: “Plan 3 events for 2 people within ₹25,000”\n"
+            "- **Reserve demo tickets**: “Reserve 2 VIP tickets for Neon Nights”\n"
+            "- **Check seats and booking links**: “Show seat codes for World Symphony Gala”"
         )
+        if doc_count:
+            text += f"\n\nI can also answer questions from {doc_count} uploaded document(s)."
         return {
             "intent": "CONVERSATIONAL",
             "response": text,
