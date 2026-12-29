@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.agent.event_agent import MAX_STEPS, EventAgent
+from app.agent.event_tools import EventTools
 from app.agent.router import AgentRouter
 from app.core import event_db, reservations
 from app.core.cloud_llm import ModelUnavailable, ToolCallingClient
@@ -48,7 +49,7 @@ def say(text):
 
 def make_agent(*replies):
     model = ScriptedModel(*replies) if replies else None
-    return EventAgent(AgentRouter(vector_store=None, llm_client=None), model), model
+    return EventAgent(AgentRouter(vector_store=None, llm_client=None), [model] if model else []), model
 
 
 # ---- Model-driven loop ----
@@ -106,20 +107,21 @@ def test_restricted_questions_never_reach_the_model():
 def test_model_can_only_propose_a_reservation():
     agent, _ = make_agent(call("propose_reservation", tier_id=NEON_VIP, quantity=2), say("Press Approve."))
     result = agent.respond("Reserve 2 VIP for Neon Nights", "c")
-    assert result["action_proposed"]["tool_name"] == "create_demo_reservation"
+    assert result["actions_proposed"][0]["tool_name"] == "create_demo_reservation"
     assert reservations.list_holds("c") == []
 
 
 def test_provider_selection(monkeypatch):
     for name in ("GROQ_API_KEY", "GEMINI_API_KEY", "AGENT_PROVIDER"):
         monkeypatch.delenv(name, raising=False)
-    assert ToolCallingClient.from_env() is None
+    providers = lambda: [c.provider for c in ToolCallingClient.all_from_env()]
+    assert providers() == []
     monkeypatch.setenv("GEMINI_API_KEY", "x")
-    assert ToolCallingClient.from_env().provider == "Gemini"
+    assert providers() == ["Gemini"]
     monkeypatch.setenv("GROQ_API_KEY", "x")
-    assert ToolCallingClient.from_env().provider == "Groq"
+    assert providers() == ["Groq", "Gemini"]
     monkeypatch.setenv("AGENT_PROVIDER", "ollama")
-    assert not ToolCallingClient.from_env().is_cloud
+    assert providers() == ["Ollama"]
 
 
 # ---- Built-in planner ----
@@ -141,12 +143,12 @@ def test_planner_budget(question):
     ("Reserve 2 General Lawn Admission tickets for Neon Nights Music & Jazz Festival", "2 × General Lawn"),
 ])
 def test_planner_reservation(question, expected):
-    assert expected in make_agent()[0].respond(question, "c")["action_proposed"]["description"]
+    assert expected in make_agent()[0].respond(question, "c")["actions_proposed"][0]["description"]
 
 
 def test_planner_asks_when_ticket_type_is_unclear():
     result = make_agent()[0].respond("Book 2 tickets for Neon Nights", "c")
-    assert result["action_proposed"] is None and "Which ticket" in result["response"]
+    assert result["actions_proposed"] == [] and "Which ticket" in result["response"]
 
 
 @pytest.mark.parametrize("question, reason", [
@@ -156,12 +158,12 @@ def test_planner_asks_when_ticket_type_is_unclear():
 ])
 def test_planner_explains_impossible_reservations(question, reason):
     result = make_agent()[0].respond(question, "c")
-    assert reason in result["response"] and result["action_proposed"] is None
+    assert reason in result["response"] and result["actions_proposed"] == []
 
 
 @pytest.mark.parametrize("question", ["Give me the booking link for World Symphony Gala", "How do I book tickets for Neon Nights?"])
 def test_booking_questions_are_not_reservations(question):
-    assert make_agent()[0].respond(question, "c").get("action_proposed") is None
+    assert make_agent()[0].respond(question, "c").get("actions_proposed", []) == []
 
 
 # ---- Holds ----
@@ -192,7 +194,7 @@ def client(monkeypatch):
 
 def propose(client, conversation):
     body = {"message": "Reserve 2 VIP tickets for Neon Nights", "conversation_id": conversation}
-    return client.post("/api/chat", json=body).json()["action_proposed"]["ticket_id"]
+    return client.post("/api/chat", json=body).json()["actions_proposed"][0]["ticket_id"]
 
 
 def confirm(client, ticket, conversation, action="approve"):
@@ -229,3 +231,104 @@ def test_admin_tickets_cannot_be_approved_from_chat(client):
     main.agent.router.vector_store = type("Store", (), {"list_documents": lambda self: []})()
     ticket = client.post("/api/chat", json=body).json()["action_proposed"]["ticket_id"]
     assert confirm(client, ticket, me).status_code == 404
+
+
+# ---- Price checking, backup model ----
+
+def test_invented_price_is_sent_back_for_correction():
+    agent, model = make_agent(call("get_ticket_options", event="Neon Nights"), say("It costs ₹1,999."), say("It costs ₹2,499."))
+    result = agent.respond("How much is Neon Nights?", "c")
+    assert result["response"] == "It costs ₹2,499." and "notice" not in result
+    assert "₹1,999" in model.requests[-1][-1]["content"]
+
+
+def test_repeated_invented_price_is_flagged():
+    agent, _ = make_agent(call("get_ticket_options", event="Neon Nights"), say("It costs ₹1,999."))
+    assert "₹1,999" in agent.respond("How much is Neon Nights?", "c")["notice"]
+
+
+def test_backup_model_is_used_when_the_first_fails():
+    first, second = ScriptedModel(ModelUnavailable("down")), ScriptedModel(say("Hello from backup."))
+    agent = EventAgent(AgentRouter(vector_store=None, llm_client=None), [first, second])
+    result = agent.respond("Any music events?", "c")
+    assert result["response"] == "Hello from backup." and "notice" not in result
+
+
+# ---- Filters and multi-event plans ----
+
+def tools():
+    return EventTools(event_db.EventDatabaseEngine(), None, "c")
+
+
+def test_category_and_date_filters():
+    run = lambda **args: tools().run("search_events", json.dumps(args))
+    assert {e["city"] for e in run(category="music")["events"]} == {"Mumbai", "Chennai"}
+    assert {e["city"] for e in run(date_from="2027-03-01", date_to="2027-03-15")["events"]} == {"New Delhi", "Hyderabad"}
+    assert "YYYY-MM-DD" in run(date_from="March")["error"]
+    assert "Categories" in run(category="sport")["error"]
+
+
+def test_plan_fits_budget_with_distinct_events_and_days():
+    plans = tools().plan_events(budget=25000, people=2, max_events=3)["plans"]
+    assert plans[0]["total"] == 2 * (2499 + 3200 + 3999)
+    for plan in plans:
+        assert plan["total"] <= 25000
+        assert len({e["event"] for e in plan["events"]}) == len({e["date"] for e in plan["events"]}) == 3
+
+
+def test_plan_reports_the_cheapest_when_nothing_fits():
+    assert tools().plan_events(budget=100)["cheapest_possible"] == 2499
+
+
+def test_planner_builds_a_plan_with_one_approval_each():
+    result = make_agent()[0].respond("Plan 3 events for 2 people within ₹25,000", "c")
+    assert "Total: ₹19,396" in result["response"] and len(result["actions_proposed"]) == 3
+
+
+def test_planner_plan_respects_the_month():
+    response = make_agent()[0].respond("Plan 3 events in March for 2 people within ₹25,000", "c")["response"]
+    assert "Neon Nights" not in response and "World Symphony" in response
+
+
+# ---- Follow-ups without a model ----
+
+@pytest.mark.parametrize("follow_up", ["Reserve the first one", "Book it", "Reserve the cheapest", "Reserve that one"])
+def test_reserving_from_the_last_budget_answer(follow_up):
+    agent, _ = make_agent()
+    agent.respond("I have ₹5,000 for 2 people. Compare Mumbai and Chennai", "c")
+    assert "2 × General Lawn" in agent.respond(follow_up, "c")["actions_proposed"][0]["description"]
+    assert not agent.respond(follow_up, "someone-else").get("actions_proposed")
+
+
+def test_answering_which_ticket():
+    agent, _ = make_agent()
+    agent.respond("Book 2 tickets for Neon Nights", "c")
+    assert "2 × VIP Front Row" in agent.respond("the VIP one", "c")["actions_proposed"][0]["description"]
+    assert "actions_proposed" not in agent.respond("What events are upcoming?", "c")
+
+
+# ---- Cancelling and shared availability ----
+
+def test_cancel_needs_approval_and_frees_tickets(client):
+    me = str(uuid4())
+    confirm(client, propose(client, me), me)
+    say_cancel = {"message": "Cancel my reservation", "conversation_id": me}
+    action = client.post("/api/chat", json=say_cancel).json()["actions_proposed"][0]
+    assert action["tool_name"] == "cancel_demo_reservation" and len(reservations.list_holds(me)) == 1
+    assert "Cancelled DEMO-" in confirm(client, action["ticket_id"], me).json()["message"]
+    assert reservations.list_holds(me) == []
+
+
+def test_cannot_cancel_another_conversations_hold():
+    reference = reservations.create_hold("owner", NEON_VIP, 1)["reference"]
+    result = make_agent()[0].respond(f"Cancel {reference}", "intruder")
+    assert result["actions_proposed"] == [] and len(reservations.list_holds("owner")) == 1
+
+
+def test_holds_show_in_every_view(client):
+    reservations.create_hold("a", NEON_VIP, 8)
+    page = client.get("/api/seats-page?event_id=2&schedule_id=3").json()["tickets"]
+    vip = next(t for t in page if t["ticket_id"] == NEON_VIP)
+    assert (vip["tickets_available"], vip["status"]) == (0, "SOLD_OUT")
+    chat = client.post("/api/chat", json={"message": "Tickets for Neon Nights"}).json()["records"]
+    assert next(r for r in chat if r["tier_id"] == NEON_VIP)["availability_status"] == "SOLD_OUT"

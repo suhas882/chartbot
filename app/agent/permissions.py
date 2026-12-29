@@ -93,6 +93,8 @@ class PermissionGatekeeper:
             result = ToolRegistry.execute_mutating(ticket.tool_name, args, vector_store)
             ticket.status = "EXECUTED"
             return result
+        except ValueError as e:
+            return {"status": "ERROR", "message": str(e)}
         except Exception as e:
             return {"status": "ERROR", "message": f"Execution failed: {str(e)}"}
 

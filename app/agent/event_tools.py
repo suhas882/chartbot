@@ -1,6 +1,8 @@
-"""Tools the event agent may call. All are read-only except propose_reservation, which only asks for approval."""
+"""Tools the event agent may call. Tools that change something only ask for approval."""
 
 import json
+import re
+from itertools import combinations
 from typing import Any, Callable, Dict, List
 
 from app.agent.permissions import gatekeeper
@@ -20,23 +22,40 @@ def _schema(name: str, description: str, properties: Dict[str, Any], required: L
 
 EVENT = {"type": "string", "description": "Event name. Leave out to cover all events."}
 CITY = {"type": "string", "description": "Indian city. Leave out to cover all cities."}
+FILTERS = {
+    "event": EVENT,
+    "city": CITY,
+    "category": {"type": "string", "description": "Kind of event, such as music, technology or food."},
+    "date_from": {"type": "string", "description": "Earliest date, YYYY-MM-DD."},
+    "date_to": {"type": "string", "description": "Latest date, YYYY-MM-DD."},
+}
+PEOPLE = {"type": "integer", "description": "Number of tickets needed. Default 1."}
+MAX_PROPOSALS = 4
 
 TOOL_SCHEMAS = [
-    _schema("search_events", "List events with date, venue, city and starting price.", {"event": EVENT, "city": CITY}),
+    _schema("search_events", "List events with date, venue, city and starting price.", FILTERS),
     _schema("get_ticket_options",
             "List ticket types with price, availability and the total for a group. Use it for prices, budgets and comparisons.",
-            {"event": EVENT, "city": CITY,
-             "people": {"type": "integer", "description": "Number of tickets needed. Default 1."},
+            {**FILTERS, "people": PEOPLE,
              "budget": {"type": "number", "description": "Total budget in rupees for the whole group."}}),
+    _schema("plan_events",
+            "Find sets of different events, on different days, that fit one total budget together. Use it for trips or several events.",
+            {**{k: v for k, v in FILTERS.items() if k != "event"}, "people": PEOPLE,
+             "budget": {"type": "number", "description": "Total budget in rupees for everyone and all events."},
+             "max_events": {"type": "integer", "description": "Most events to include, 1 to 4. Default 3."}}, ["budget"]),
     _schema("get_seats", "List seat codes and sections for one event.",
             {"event": EVENT, "city": CITY, "accessible_only": {"type": "boolean"}}, ["event"]),
     _schema("search_documents", "Search the uploaded policy and company documents.",
             {"query": {"type": "string"}}, ["query"]),
     _schema("propose_reservation",
-            "Ask the user to approve a demo ticket hold. This does not reserve anything: the user must press Approve.",
+            "Ask the user to approve a demo ticket hold. Call it once per ticket type. This does not reserve anything: the user must press Approve.",
             {"tier_id": {"type": "integer", "description": "tier_id returned by get_ticket_options."},
              "quantity": {"type": "integer"}}, ["tier_id", "quantity"]),
     _schema("list_my_reservations", "List the demo holds made in this conversation.", {}),
+    _schema("propose_cancellation",
+            "Ask the user to approve cancelling one of their demo holds. The user must press Approve.",
+            {"reference": {"type": "string", "description": "Reference from list_my_reservations, such as DEMO-0001."}},
+            ["reference"]),
 ]
 
 
@@ -48,14 +67,16 @@ class EventTools:
         self._vector_store = vector_store
         self._conversation_id = conversation_id
         self.steps: List[str] = []
-        self.proposal: Dict[str, Any] = None
+        self.proposals: List[Dict[str, Any]] = []
         self._tools: Dict[str, Callable[..., Dict[str, Any]]] = {
             "search_events": self.search_events,
             "get_ticket_options": self.get_ticket_options,
+            "plan_events": self.plan_events,
             "get_seats": self.get_seats,
             "search_documents": self.search_documents,
             "propose_reservation": self.propose_reservation,
             "list_my_reservations": self.list_my_reservations,
+            "propose_cancellation": self.propose_cancellation,
         }
 
     def run(self, name: str, arguments: str) -> Dict[str, Any]:
@@ -69,7 +90,8 @@ class EventTools:
         except (ValueError, TypeError, AttributeError) as e:
             return {"error": str(e)}
 
-    def _match(self, event: str = "", city: str = "") -> List[Dict[str, Any]]:
+    def _match(self, event: str = "", city: str = "", category: str = "",
+               date_from: str = "", date_to: str = "") -> List[Dict[str, Any]]:
         tiers = reservations.list_tiers()
         if event:
             wanted = event.strip().lower()
@@ -84,12 +106,25 @@ class EventTools:
             if not matched:
                 raise ValueError("Nothing in that city. Cities: " + ", ".join(sorted({t["city"] for t in tiers})))
             tiers = matched
+        if category:
+            wanted = category.strip().lower()
+            matched = [t for t in tiers if wanted in f"{t['category']} {t['event_name']}".lower()]
+            if not matched:
+                raise ValueError("No such category here. Categories: " + ", ".join(sorted({t["category"] for t in tiers})))
+            tiers = matched
+        for value in (date_from, date_to):
+            if value and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                raise ValueError("Dates must look like YYYY-MM-DD.")
+        if date_from or date_to:
+            tiers = [t for t in tiers if (date_from or "0") <= t["event_date"] <= (date_to or "9")]
+            if not tiers:
+                raise ValueError("No events in those dates.")
         return tiers
 
-    def search_events(self, event: str = "", city: str = "") -> Dict[str, Any]:
+    def search_events(self, event: str = "", city: str = "", **filters: str) -> Dict[str, Any]:
         self.steps.append("Searched events" + (f" in {city}" if city else ""))
         sessions: Dict[int, Dict[str, Any]] = {}
-        for t in self._match(event, city):
+        for t in self._match(event, city, **filters):
             session = sessions.setdefault(t["schedule_id"], {
                 "event": t["event_name"], "category": t["category"], "date": t["event_date"], "time": t["start_time"],
                 "venue": t["venue_name"], "city": t["city"], "ended": t["ended"], "from_price": t["price"],
@@ -98,12 +133,13 @@ class EventTools:
             session["from_price"] = min(session["from_price"], t["price"])
         return {"events": list(sessions.values())}
 
-    def get_ticket_options(self, event: str = "", city: str = "", people: int = 1, budget: float = None) -> Dict[str, Any]:
+    def get_ticket_options(self, event: str = "", city: str = "", people: int = 1, budget: float = None,
+                           **filters: str) -> Dict[str, Any]:
         people = int(people)
         if people < 1:
             raise ValueError("people must be at least 1.")
         options = []
-        for t in self._match(event, city):
+        for t in self._match(event, city, **filters):
             total = t["price"] * people
             option = {
                 "tier_id": t["tier_id"], "event": t["event_name"], "city": t["city"], "date": t["event_date"],
@@ -118,6 +154,40 @@ class EventTools:
         step = "Checked tickets" + (f" in {city}" if city else f" for {event}" if event else "")
         self.steps.append(step + (f" against a ₹{float(budget):,.0f} budget" if budget is not None else ""))
         return {"options": sorted(options, key=lambda o: o["total"])}
+
+    def plan_events(self, budget: float, people: int = 1, max_events: int = 3, city: str = "", **filters: str) -> Dict[str, Any]:
+        people, budget, max_events = int(people), float(budget), int(max_events)
+        if people < 1 or not 1 <= max_events <= 4:
+            raise ValueError("people must be at least 1 and max_events between 1 and 4.")
+        self.steps.append(f"Planned events within ₹{budget:,.0f}")
+        cheapest: Dict[int, Dict[str, Any]] = {}
+        for t in self._match("", city, **filters):
+            if t["ended"] or t["tickets_available"] < people:
+                continue
+            if t["schedule_id"] not in cheapest or t["price"] < cheapest[t["schedule_id"]]["price"]:
+                cheapest[t["schedule_id"]] = t
+        # Twelve sessions keep the number of combinations small.
+        sessions = sorted(cheapest.values(), key=lambda t: t["price"])[:12]
+        plans = []
+        for size in range(max_events, 0, -1):
+            for chosen in combinations(sessions, size):
+                total = sum(t["price"] for t in chosen) * people
+                if total <= budget and len({t["event_name"] for t in chosen}) == len({t["event_date"] for t in chosen}) == size:
+                    plans.append((total, chosen))
+            if plans:
+                break
+        plans.sort(key=lambda plan: plan[0])
+        result: Dict[str, Any] = {"plans": [
+            {"total": total, "left_over": budget - total, "events": [
+                {"tier_id": t["tier_id"], "event": t["event_name"], "city": t["city"], "date": t["event_date"],
+                 "ticket": t["tier_name"], "price_each": t["price"], "people": people, "total": t["price"] * people,
+                 "tickets_left": t["tickets_available"]}
+                for t in sorted(chosen, key=lambda t: t["event_date"])]}
+            for total, chosen in plans[:3]
+        ]}
+        if not plans and sessions:
+            result["cheapest_possible"] = sessions[0]["price"] * people
+        return result
 
     def get_seats(self, event: str, city: str = "", accessible_only: bool = False) -> Dict[str, Any]:
         schedules = sorted({t["schedule_id"] for t in self._match(event, city)})
@@ -137,23 +207,34 @@ class EventTools:
         self.steps.append("Searched documents")
         return {"passages": [{"source": c["metadata"].get("source"), "text": c["content"][:1200]} for c in chunks]}
 
-    def propose_reservation(self, tier_id: int, quantity: int) -> Dict[str, Any]:
-        if self.proposal:
-            raise ValueError("One reservation is already waiting for approval in this reply.")
-        quote = reservations.quote(int(tier_id), int(quantity))
+    def _propose(self, tool_name: str, args: Dict[str, Any], description: str) -> None:
+        if len(self.proposals) >= MAX_PROPOSALS:
+            raise ValueError(f"Only {MAX_PROPOSALS} requests can wait for approval in one reply.")
+        if any(p["description"] == description for p in self.proposals):
+            raise ValueError("That request is already waiting for approval.")
         ticket = gatekeeper.create_ticket(
-            tool_name="create_demo_reservation",
-            args={"tier_id": quote["tier_id"], "quantity": quote["quantity"]},
-            description=quote["summary"],
-            risk_level="LOW",
-            conversation_id=self._conversation_id,
+            tool_name=tool_name, args=args, description=description,
+            risk_level="LOW", conversation_id=self._conversation_id,
         )
-        self.proposal = {
-            "ticket_id": ticket.ticket_id, "tool_name": ticket.tool_name,
-            "description": ticket.description, "expires_at": ticket.expires_at,
-        }
+        self.proposals.append({
+            "ticket_id": ticket.ticket_id, "tool_name": tool_name,
+            "description": description, "expires_at": ticket.expires_at,
+        })
+
+    def propose_reservation(self, tier_id: int, quantity: int) -> Dict[str, Any]:
+        quote = reservations.quote(int(tier_id), int(quantity))
+        self._propose("create_demo_reservation", {"tier_id": quote["tier_id"], "quantity": quote["quantity"]}, quote["summary"])
         self.steps.append("Prepared a reservation for your approval")
         return {"status": "WAITING_FOR_USER_APPROVAL", "summary": quote["summary"], "total": quote["total"]}
+
+    def propose_cancellation(self, reference: str) -> Dict[str, Any]:
+        holds = reservations.list_holds(self._conversation_id)
+        hold = next((h for h in holds if h["reference"] == str(reference).strip().upper()), None)
+        if hold is None:
+            raise ValueError("No active reservation has that reference in this conversation.")
+        self._propose("cancel_demo_reservation", {"hold_id": hold["hold_id"]}, f"{hold['reference']}: {hold['summary']}")
+        self.steps.append("Prepared a cancellation for your approval")
+        return {"status": "WAITING_FOR_USER_APPROVAL", "summary": hold["summary"]}
 
     def list_my_reservations(self) -> Dict[str, Any]:
         self.steps.append("Checked your reservations")

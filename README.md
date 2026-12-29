@@ -151,11 +151,14 @@ Access the application at `http://localhost:8000`.
 ## 🤖 Event Agent (proof of concept)
 
 The agent chooses tools, reads the results and repeats (up to 6 steps) until it can answer. It can search events,
-compare prices against a budget, look up seats, search documents and propose a **demo reservation**.
+compare prices against a budget, plan several events on one budget, look up seats, search documents, and propose
+**demo reservations** or cancellations. It checks that every price it quotes came from the ticket data.
 
 - *"I have ₹5,000 for 2 people. Compare Mumbai and Chennai and pick the best option."*
 - *"Reserve 2 VIP tickets for Neon Nights."* The chat shows **Approve / Reject**, and nothing is held until you approve.
-- *"Show my reservations."*
+- *"Plan 3 events for 2 people within ₹25,000."*
+- *"Reserve the first one."* It remembers the options it last showed.
+- *"Show my reservations."* / *"Cancel DEMO-0001."*
 
 Demo holds last 30 minutes, take no payment, and are stored in `data/reservations.db`.
 
@@ -165,7 +168,7 @@ Demo holds last 30 minutes, take no payment, and are stored in `data/reservation
 | :--- | :--- |
 | `GROQ_API_KEY` | Use Groq. Model: `GROQ_MODEL`, default `openai/gpt-oss-120b` |
 | `GEMINI_API_KEY` | Use Gemini. Model: `GEMINI_MODEL`, default `gemini-helium` |
-| `AGENT_PROVIDER` | `auto` (default), `groq`, `gemini` or `ollama` |
+| `AGENT_PROVIDER` | `auto` (default), `groq`, `gemini` or `ollama`. With both keys set, `auto` uses Groq first and Gemini as backup |
 | `ADMIN_API_KEY` | Unlocks event creation, document upload/delete and admin approvals through the `X-Admin-Key` header. These are disabled when it is not set. |
 
 With a cloud key, chat messages are sent to that provider after emails, phone numbers and similar details are removed.

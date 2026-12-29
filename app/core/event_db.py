@@ -278,6 +278,10 @@ class EventDatabaseEngine:
                 "records": []
             }
 
+        if intent == "TICKET_AVAILABILITY":
+            from app.core.reservations import apply_holds  # imported here because reservations uses this module
+            apply_holds(query_result["data"], "tier_id", "availability_status")
+
         # Step 4: Grounded answer from live rows (Llama wording, DB facts; formatter fallback)
         response_text = self._format_response(intent, query_result["data"], user_query)
         llm_answer = self._generate_with_llm(user_query, intent, query_result["data"], response_text)
@@ -636,7 +640,7 @@ class EventDatabaseEngine:
                 return intent, f"""
                 SELECT
                     e.name AS event_name, l.venue_name, l.city, l.state, l.country, s.event_date,
-                    t.tier_name, t.price, t.currency, t.perks,
+                    t.ticket_id AS tier_id, t.tier_name, t.price, t.currency, t.perks,
                     a.tickets_available, a.tickets_sold, a.status AS availability_status,
                     (SELECT u.url FROM event_urls u WHERE u.schedule_id = s.schedule_id AND u.url_type = 'ticket_booking' LIMIT 1) AS booking_url
                 FROM events e
@@ -658,6 +662,7 @@ class EventDatabaseEngine:
                 l.state,
                 l.country,
                 s.event_date,
+                t.ticket_id AS tier_id,
                 t.tier_name,
                 t.price,
                 t.currency,
