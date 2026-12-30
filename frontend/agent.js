@@ -55,7 +55,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   // The agent works in a real window on this computer, so this page only says what is going on.
   function showWindow(run) {
-    $("agentShotEmpty").textContent = !running ? "The agent’s window is closed." : run.page_url ? "Watch the browser window that opened on this computer." : "A browser window opens on this computer once you allow it.";
+    $("agentShotEmpty").textContent = run.window_open ? "The window is still open. Type your next task there, or here." : !running ? "The agent’s window is closed." : run.page_url ? "Watch the browser window that opened on this computer." : "A browser window opens on this computer once you allow it.";
     $("agentShotEmpty").parentElement.classList.add("in-window");
     $("agentUrl").textContent = run.page_url || "No page open";
   }
@@ -115,11 +115,10 @@ document.addEventListener("DOMContentLoaded", () => {
       item.className = done ? "done" : i + 1 === current && status !== "completed" ? "now" : ""; return item;
     }));
   }
-  // What each kind of question is called. "control", "yourself", "payment" and "finish" only come up when the agent works in a window.
+  // What each kind of question is called. "control", "yourself" and "payment" only come up when the agent works in a window.
   const ASKS = {
     approval: ["Allow this action?", "Approve", "Reject"], control: ["Let the agent take control of a browser window?", "Allow and start", "Don’t allow"],
     yourself: ["Your turn: please do this yourself", "Done, carry on", "Skip this"], payment: ["Your turn: the payment page is open", "I’m finished, close the window", "I won’t pay, close it"],
-    finish: ["The window is yours", "I’m finished, close the window"],
   };
   function showApproval(approval) {
     if ((approval?.id || "") === shownApproval) return;
@@ -173,7 +172,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (id !== runId) return;
       misses = 0; show(run);
       if (run.status === "running" || run.status === "waiting_approval") { setBusy(true); timer = setTimeout(follow, 900); }
-      else { setBusy(false); showResult(run); }
+      else if (run.next_run) { reset(); runId = run.next_run; sessionStorage.setItem(SAVED, runId); input.value = ""; follow(); } // given in the window
+      else {
+        setBusy(false); if ($("agentResult").classList.contains("hidden")) showResult(run);
+        if (run.window_open) timer = setTimeout(follow, 1500); // the next task may come from there
+      }
     } catch (error) {
       if (id !== runId) return;
       if (error.status === 404) { sessionStorage.removeItem(SAVED); setBusy(false); $("agentError").textContent = "This task is no longer on the server. Please start it again."; $("agentActivity").textContent = "Not running"; return; }

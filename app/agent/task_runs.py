@@ -2,7 +2,6 @@
 
 import logging
 import os
-import re
 import sqlite3
 import threading
 import time
@@ -29,11 +28,9 @@ HANDOVER_SECONDS = 1800  # paying or signing in takes longer
 KEEP_RUNS = 20  # saved tasks, oldest removed first
 TASKS_PER_HOUR = int(os.getenv("AGENT_TASKS_PER_HOUR", "30"))
 ACTIVE = {"running", "waiting_approval"}
-BOOKING = re.compile(r"\b(?:book|buy|reserve|register|pay|payment|check\s?out|tickets?|seats?|order|cart)\b", re.IGNORECASE)
 WAITING = {"approval": "Waiting for your approval", "control": "May the agent take control?", "yourself": "Your turn in the window",
-           "payment": "Your turn: pay in the window", "finish": "The window is yours"}
-IN_WINDOW = {"payment": "Your turn: pay here. The agent has stopped.", "yourself": "Your turn. Press “Done” in Chartbot when the agent can carry on.",
-             "finish": "Your turn: the agent has stopped."}  # what the window says while the user is using it
+           "payment": "Your turn: pay in the window"}
+IN_WINDOW = {"payment": "Your turn: pay here. The agent has stopped.", "yourself": "Your turn. Press “Done” in Chartbot when the agent can carry on."}  # what the window says while the user is using it
 
 
 class RunProblem(Exception):
@@ -53,6 +50,8 @@ class TaskRun:
         self.frames: List[Dict[str, Any]] = []  # the newest pictures, only kept in memory
         self.picture_number, self.page_url = 0, ""
         self.window = False  # works in a visible window, so there is no need for pictures
+        self.window_open = False  # finished, and the window waits for the next task
+        self.next_id = ""  # the task that was given in the window after this one
         self.message = ""  # why it ended, if not normally
         self.stop, self.answered = threading.Event(), threading.Event()
         self.choice: Optional[bool] = None
@@ -104,7 +103,8 @@ class TaskRunner:
 
     # ---- Requests ----
 
-    def start(self, task: str, conversation_id: str, own_url: str, any_website: bool = False) -> TaskRun:
+    def start(self, task: str, conversation_id: str, own_url: str, any_website: bool = False, browser: Optional[BrowserSession] = None) -> TaskRun:
+        """`browser` is the window in which the user typed this task, which is then used again."""
         clean, _ = PIIScrubber.scrub(task.strip())
         last = next((r for r in reversed(self._runs.values()) if r.conversation_id == conversation_id and r.status == "completed"), None)
         previous = self.graph.get_state(_config(last.id)).values if last else {}
@@ -114,10 +114,10 @@ class TaskRunner:
         if general and not any_task() and not any_website:
             raise CodeNeeded("This task is not about events, so it needs the access code. Event tasks work without one.")
         run = TaskRun(str(uuid4()), clean, conversation_id)
-        self._launch(run, first_state(clean, background, previous.get("events") if was_general == general else None, general, window_mode()), own_url)
+        self._launch(run, first_state(clean, background, previous.get("events") if was_general == general else None, general, window_mode()), own_url, browser)
         return run
 
-    def _launch(self, run: TaskRun, start: Any, own_url: str) -> None:
+    def _launch(self, run: TaskRun, start: Any, own_url: str, browser: Optional[BrowserSession] = None) -> None:
         with self._lock:
             if self.available:
                 raise RunProblem(self.available)
@@ -130,7 +130,7 @@ class TaskRunner:
             self._started.append(now)
             self._runs[run.id] = run
         self._forget_old()
-        threading.Thread(target=self._work, args=(run, start, own_url), name="agent-task", daemon=True).start()
+        threading.Thread(target=self._work, args=(run, start, own_url, browser), name="agent-task", daemon=True).start()
 
     def get(self, run_id: str) -> Optional[TaskRun]:
         """A task in memory, or one that was cut off by a restart and is still in the checkpoints."""
@@ -158,7 +158,7 @@ class TaskRunner:
                 "frames": [{k: v for k, v in f.items() if k != "picture"} for f in run.frames],
                 "found": [{k: e.get(k) for k in ("name", "date", "price", "currency", "url", "details")} for e in spread(_new_events(values), 30)],
                 "plan": values.get("plan", []), "current": values.get("current", 1), "answer": values.get("answer", "") if finished else "",
-                "completed": bool(values.get("completed")) if finished else False, "warnings": values.get("warnings", []) if finished else [], "window": run.window, "general": bool(values.get("general")),
+                "completed": bool(values.get("completed")) if finished else False, "warnings": values.get("warnings", []) if finished else [], "window": run.window, "window_open": run.window_open, "next_run": run.next_id, "general": bool(values.get("general")),
                 "summary": _summary(values),
             }
 
@@ -189,16 +189,19 @@ class TaskRunner:
 
     # ---- The task's own thread ----
 
-    def _work(self, run: TaskRun, start: Any, own_url: str) -> None:
+    def _work(self, run: TaskRun, start: Any, own_url: str, used: Optional[BrowserSession] = None) -> None:
         # A general task was let through by start(), so it may use any public website, also when it is resumed.
         general = (start or self.graph.get_state(_config(run.id)).values).get("general")
-        browser = BrowserSession(own_url, [] if general else None)
-        status, message = "failed", ""
+        browser = used or BrowserSession(own_url, [] if general else None)
+        status, message, keep = "failed", "", False
         run.window = browser.window
         def stopped() -> bool:
             return run.stop.is_set() or browser.window_closed
         try:
-            if browser.window:
+            if used:
+                browser.carry_on([] if general else None)
+                run.report("approval", "You gave this task in the window", "The agent carries on there", True)
+            elif browser.window:
                 question = {"kind": "control", "title": run.task, "url": "", "details": "A new browser window opens on this computer. The agent moves, clicks and types "
                             "in it by itself, chooses tickets and seats, and stops at the payment page for you. It cannot reach your own tabs or accounts. "
                             "Press Stop or close the window to end it at any time."}
@@ -227,9 +230,9 @@ class TaskRunner:
                 ctx.deadline += time.monotonic() - waited
                 ctx.check_stop()
                 request = Command(resume=run.choice)
-            if browser.window and browser.is_open and not browser.handed_over and BOOKING.search(run.task):
-                self._wait_for_user(run, {"kind": "finish", "title": "The agent got this far", "url": "", "details": f"{result.get('answer', '')[:600]}\n\n"
-                                          "The window stays open, so you can carry on in it yourself."}, browser)
+            if browser.window and browser.is_open and not browser.handed_over and not browser.window_closed:
+                browser.offer_next("Task completed" if result.get("completed") else "This is how far the agent got", result.get("answer", ""))
+                keep = True
             status = "completed"
             run.report("done", "Task completed" if result.get("completed") else "Finished, but not everything could be done", ok=bool(result.get("completed")))
         except TaskStopped:
@@ -244,12 +247,37 @@ class TaskRunner:
             logger.exception("Agent task failed")
             message = "Something went wrong while running this task."
         finally:
-            browser.close()
+            if not keep:
+                browser.close()
             with run.lock:
+                run.window_open = keep
                 run.approval, run.message = None, message
                 if status in ("failed", "interrupted"):
                     run.activity = "Interrupted" if status == "interrupted" else "Failed"
                 run.status = status
+        if keep:
+            self._wait_for_next(run, browser, own_url)
+
+    def _wait_for_next(self, run: TaskRun, browser: BrowserSession, own_url: str) -> None:
+        """Leave the window to the user until they type another task in it, close it or start one on the page."""
+        end, passed_on = time.monotonic() + HANDOVER_SECONDS, False
+        try:
+            while time.monotonic() < end and not any(r.status in ACTIVE for r in list(self._runs.values())) and browser.idle(0.3):
+                task = browser.next_task()
+                if len(task) < 3:
+                    continue
+                try:
+                    run.next_id = self.start(task, run.conversation_id, own_url, browser=browser).id
+                    passed_on = True
+                    return
+                except RunProblem as e:
+                    browser.say_in_bar(str(e))
+        except BrowserError:
+            pass  # closed just now
+        finally:
+            run.window_open = False
+            if not passed_on:
+                browser.close()
 
     @staticmethod
     def _wait_for_user(run: TaskRun, question: Dict[str, Any], browser: BrowserSession) -> bool:
@@ -275,7 +303,7 @@ class TaskRunner:
                 with run.lock:
                     if run.approval:  # the window was closed instead of answering
                         run.approval, run.status = None, "running"
-                        run.choice = kind in ("payment", "finish")
+                        run.choice = kind == "payment"
                         if not run.choice:
                             run.stop.set()
                 break

@@ -6,6 +6,7 @@ so all work runs on one worker thread and the public methods can be called from 
 import base64
 import hashlib
 import io
+import json
 import os
 import re
 import time
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
+from app.browser.next_bar import bar_script
 from app.browser.proxy import SafeProxy
 from app.browser.safety import HUMAN_CHECK
 
@@ -192,6 +194,7 @@ class BrowserSession:
         self._worker = ThreadPoolExecutor(1, thread_name_prefix="agent-browser")
         self._playwright = self._browser = self._context = self._page = self._proxy = None
         self._light = False
+        self._offer, self._bars = ("", ""), {}  # the answer shown with the bar, and for each page its connection and world
         self._kept: Optional[Dict[str, Any]] = None
         self._old_pages: List[Any] = []
         self._seen: Dict[int, Dict[str, Any]] = {}
@@ -257,6 +260,25 @@ class BrowserSession:
 
     def take_back(self) -> None:
         self.handed_over = False
+
+    def offer_next(self, title: str, answer: str) -> None:
+        """Put a search bar for the next task over the website. See next_bar.py for why the website cannot use it."""
+        self.handed_over = True  # the user may use the window meanwhile
+        self._offer, self._bars = (title, answer), {}
+        self._run(self._next_task)
+
+    def next_task(self) -> str:
+        """What the user typed in the bar, once. Also puts the bar on pages that the user opened since."""
+        return self._run(self._next_task)
+
+    def say_in_bar(self, message: str) -> None:
+        self._run(lambda: self._in_bar(self._page, f"chartbotBar.problem({json.dumps(message)})"))
+
+    def carry_on(self, allowed_sites: Optional[List[str]]) -> None:
+        """Use this window for another task, from the page in which the user typed it."""
+        self._allowed_sites = allowed_sites_from_env() if allowed_sites is None else allowed_sites
+        self._run(self._remove_bars)
+        self.handed_over = self._form_allowed = self._form_blocked = False
 
     def is_own(self, url: str) -> bool:
         return bool(self.own_url) and _origin(url) == _origin(self.own_url)
@@ -336,6 +358,45 @@ class BrowserSession:
         except PlaywrightError:
             pass  # that page was closed meanwhile; the next call sees whether another one is left
         return True
+
+    def _in_bar(self, page, script: str) -> Any:
+        """Run a script in the bar's own world of a page. None if the page has changed since."""
+        from playwright.sync_api import Error as PlaywrightError
+        if page not in self._bars:
+            return None
+        cdp, world = self._bars[page]
+        try:
+            return cdp.send("Runtime.evaluate", {"expression": script, "contextId": world, "returnByValue": True})["result"].get("value")
+        except PlaywrightError:
+            return None
+
+    def _put_bar(self, page) -> None:
+        from playwright.sync_api import Error as PlaywrightError
+        try:
+            cdp = self._bars[page][0] if page in self._bars else self._context.new_cdp_session(page)
+            frame = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+            world = cdp.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": "chartbot-bar"})["executionContextId"]
+            first = not self._bars
+            self._bars[page] = (cdp, world)
+            self._in_bar(page, bar_script(*self._offer, first))
+        except PlaywrightError:
+            pass  # still loading or just closed; the next look tries again
+
+    def _next_task(self) -> str:
+        for page in list(self._context.pages):
+            if not self._in_bar(page, "chartbotBar.here()"):
+                self._put_bar(page)
+            task = self._in_bar(page, "chartbotBar.take()")
+            if task:
+                self._page = page
+                return str(task)
+        return ""
+
+    def _remove_bars(self) -> None:
+        for page in list(self._bars):
+            self._in_bar(page, "chartbotBar.remove()")
+        self._bars = {}
+        self._page.bring_to_front()
 
     def _show(self, label: str = "", turn: str = "") -> None:
         from playwright.sync_api import Error as PlaywrightError
