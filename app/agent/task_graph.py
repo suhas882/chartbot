@@ -33,6 +33,7 @@ from app.mcp_client import McpTool
 
 MAX_STEPS = 24  # tool choices in one task
 MAX_SECONDS = 60 * float(os.getenv("AGENT_MAX_MINUTES", "10"))  # not counting time spent waiting for the user
+LONGEST_WAIT = 90  # seconds to wait for the AI. A longer limit ends the task with an explanation, and it can be resumed
 MAX_REPLANS = 2
 FAILURES_BEFORE_REPLAN = 3
 MODEL_SECONDS = {"Ollama": 150}  # local models are slower
@@ -90,6 +91,7 @@ class TaskContext:
     def ask(self, messages: List[BaseMessage], tools: List[Any]) -> AIMessage:
         """Ask the first model that is available. When all are at their limit, wait for the soonest one."""
         error: Optional[ModelUnavailable] = None
+        errors: Dict[str, ModelUnavailable] = {}
         for _ in range(12):
             for client in self.clients:
                 self.check_stop()
@@ -102,9 +104,14 @@ class TaskContext:
                 try:
                     return TeamChatModel(client=client).bind_tools(tools, timeout=limit).invoke(messages)
                 except ModelUnavailable as e:
-                    error = e
+                    error = errors[client.model] = e
                     self.paused_until[client.model] = time.monotonic() + (1 if "HTTP 400" in str(e) else e.retry_after)
             wait = min((self.paused_until.get(c.model, 0) for c in self.clients), default=0) - time.monotonic()
+            if wait > LONGEST_WAIT:
+                soonest = min(self.clients, key=lambda c: self.paused_until.get(c.model, 0))
+                reason = errors[soonest.model].reason if soonest.model in errors else "is at its usage limit"
+                minutes = int(wait // 60) + 1
+                raise ModelUnavailable("limit", f"{reason}. {soonest.provider} says to try again in about {minutes} minutes", wait)
             if wait > self.deadline - time.monotonic() - 5:
                 break
             if wait > 2:

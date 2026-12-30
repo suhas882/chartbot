@@ -30,9 +30,9 @@ HTTP_REASONS = {
 
 
 def _retry_after(header: Optional[str]) -> float:
-    """How long the provider asked us to wait, kept between 1 and 60 seconds."""
+    """How long the provider asked us to wait. A daily limit can take much longer than a minute, up to an hour is believed."""
     try:
-        return min(60.0, max(1.0, float(header)))
+        return min(3600.0, max(1.0, float(header)))
     except (TypeError, ValueError):
         return 60.0
 
@@ -87,9 +87,13 @@ class ToolCallingClient:
                 return json.loads(response.read())["choices"][0]["message"]
         except urllib.error.HTTPError as e:
             # Google names the cause, such as UNAVAILABLE or INTERNAL. Only that word is kept from the body.
-            status = re.search(rb'"status":\s*"([A-Z_]+)"', e.read(5000))
+            body = e.read(5000)
+            status = re.search(rb'"status":\s*"([A-Z_]+)"', body)
             detail = f" {status.group(1).decode()}" if status else ""
-            raise ModelUnavailable(f"{self.provider} returned HTTP {e.code}{detail}", HTTP_REASONS.get(e.code, "had a server problem"),
+            reason = HTTP_REASONS.get(e.code, "had a server problem")
+            if e.code == 429 and re.search(rb"per[ _-]?day|\b[RT]PD\b", body, re.IGNORECASE):
+                reason = "has used up its allowance for today"
+            raise ModelUnavailable(f"{self.provider} returned HTTP {e.code}{detail}", reason,
                                    _retry_after(e.headers.get("Retry-After"))) from None
         except OSError as e:
             # urllib raises a bare timeout while reading, and wraps one that happens while connecting.

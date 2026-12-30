@@ -237,7 +237,7 @@ class TaskRunner:
             run.report("done", "Stopped", ok=False)
         except ModelUnavailable as e:
             logger.warning("Agent task stopped: %s", e)
-            status, message = "interrupted", f"The AI model {e.reason}. You can resume the task from here in a moment."
+            status, message = "interrupted", f"The AI model {e.reason}. You can resume the task from here {'then' if e.retry_after > 90 else 'in a moment'}."
         except BrowserError as e:
             message = str(e)
         except Exception:

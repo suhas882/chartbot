@@ -435,6 +435,16 @@ def test_a_model_at_its_limit_is_waited_for(runner, site):
     assert view["completed"] and any(e["title"].startswith("Waiting") and "usage limit" in e["detail"] for e in view["events"])
 
 
+def test_a_long_limit_ends_the_task_with_an_explanation(runner, site):
+    tasks, model = runner(plan(), ModelUnavailable("HTTP 429", "has used up its allowance for today", retry_after=1300), done())
+    run = go(tasks, site)
+    view = wait(tasks, run)
+    assert view["status"] == "interrupted" and "allowance for today" in view["message"] and "22 minutes" in view["message"]
+    assert not any(e["title"].startswith("Waiting") for e in view["events"])
+    tasks.resume(run, site)
+    assert wait(tasks, run)["completed"]
+
+
 def test_a_task_carries_on_after_a_restart(runner, site, tmp_path, monkeypatch):
     monkeypatch.setattr(task_runs, "APPROVAL_SECONDS", 0.2)
     tasks, _ = runner(plan(), call("browser_navigate", url=f"{site}/event"), on("Book now"), done())

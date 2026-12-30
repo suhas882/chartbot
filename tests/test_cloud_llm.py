@@ -51,6 +51,16 @@ def test_bad_replies_become_one_safe_error(server, status, body):
     assert "secret-key" not in str(error.value)
 
 
+def test_a_daily_limit_is_told_apart_from_a_short_one(server):
+    handler, client = server
+    for body, reason in ((b'{"error": {"message": "Rate limit reached on tokens per day (TPD): Limit 200000, Used 199000"}}', "has used up its allowance for today"),
+                         (b'{"error": {"message": "Rate limit reached on tokens per minute (TPM): Limit 8000"}}', "is at its usage limit")):
+        handler.status, handler.body = 429, body
+        with pytest.raises(ModelUnavailable) as error:
+            client.chat([], [])
+        assert error.value.reason == reason
+
+
 def test_slow_reply_is_reported_as_a_timeout(server):
     handler, client = server
     handler.delay = 0.6
@@ -75,6 +85,6 @@ def test_server_error_keeps_only_the_status_word(server):
     assert str(error.value) == "Test returned HTTP 503 UNAVAILABLE"
 
 
-@pytest.mark.parametrize("header, seconds", [("7", 7), ("0.2", 1), ("900", 60), (None, 60), ("soon", 60)])
+@pytest.mark.parametrize("header, seconds", [("7", 7), ("0.2", 1), ("900", 900), ("90000", 3600), (None, 60), ("soon", 60)])
 def test_retry_after(header, seconds):
     assert _retry_after(header) == seconds
