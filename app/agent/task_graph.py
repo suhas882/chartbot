@@ -22,7 +22,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
-from app.agent.found_events import budget_in, by_date, earlier_than_named, from_structured_data, merge, named_in, over_budget, skip_menus, spread, wants_earliest
+from app.agent.found_events import budget_in, by_date, earlier_than_named, example_lists, from_structured_data, merge, named_in, over_budget, skip_menus, spread, wants_earliest
 from app.agent.graph import CLAIMS_DONE, TeamChatModel, today_label, unsupported_prices
 from app.agent.task_tools import LABELS, PAGE_ACTIONS, Toolbox, make_plan
 from app.core.event_db import today_in_india
@@ -159,7 +159,7 @@ NO_SEARCH = """- Web search engines refuse this browser, so do not open them. Go
 
 REASON_RULES = """You are the browser agent of Chartbot, working on a task step by step. Today is {today}.
 Choose exactly one tool call that moves the task forward.
-- Real events are on websites such as https://allevents.in/chennai/artificial-intelligence, https://www.eventbrite.com/d/india--chennai/ai/ and https://www.meetup.com/find/in--chennai/ai/. Put the user's own city and topic in the address. AllEvents uses topics such as technology, artificial-intelligence, music, business and art, and writes bangalore for Bengaluru.
+- Real events are on websites such as {examples}. Put the user's own city and topic in the address. AllEvents uses topics such as technology, artificial-intelligence, music, business and art, and writes bangalore for Bengaluru.
 - The mcp_ tools only know Chartbot's own demo catalogue of a few invented events. Use them when the task mentions Chartbot or demo events.
 - Events are often collected from a page automatically: see EVENTS COLLECTED. If a page shows events that are not there, call extract_event_details. Then call compare_events with only the ids that fit the request.
 - To find missing prices, call extract_event_details with the event_ids that fit, up to 4 at a time. Some prices are not published: say so in the answer.
@@ -443,7 +443,7 @@ def reason(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     if final:
         briefing += "\n\nNo more steps are possible. Call finish_task now with what you have, completed=false if something is missing."
     tools = [_tool_spec(t, state) for t in tools]
-    messages: List[BaseMessage] = [SystemMessage((ANYTHING_RULES if state.get("general") else REASON_RULES).format(today=today_label(), search=SEARCH if state.get("can_search") else NO_SEARCH) + (WINDOW_RULES if ctx.browser.window else "")), HumanMessage(briefing)]
+    messages: List[BaseMessage] = [SystemMessage((ANYTHING_RULES if state.get("general") else REASON_RULES).format(today=today_label(), examples=example_lists(f"{state['task']}\n{state.get('background') or ''}"), search=SEARCH if state.get("can_search") else NO_SEARCH) + (WINDOW_RULES if ctx.browser.window else "")), HumanMessage(briefing)]
     offered = {t["function"]["name"] for t in tools}
     for attempt in range(3):  # small models sometimes write a tool call that cannot be read, or that arrives as text or as nothing
         reply = ctx.ask(messages, [] if final and attempt else tools)

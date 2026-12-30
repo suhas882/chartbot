@@ -213,6 +213,9 @@ class Toolbox:
     # ---- Browser ----
 
     def _navigate(self, url: str) -> Any:
+        other = "" if self.general else found_events.wrong_city(url, f"{self._state['task']}\n{self._state.get('background') or ''}")
+        if other:
+            raise ValueError(f"That page lists events in {other.title()}, which the user did not ask for. Open the page for the user's own city.")
         page = self._ctx.browser.navigate(url)
         if page["status"] >= 400:
             raise BrowserError(f"The site answered with error {page['status']} for {page['url']}.")

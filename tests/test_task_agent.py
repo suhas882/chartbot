@@ -1,4 +1,5 @@
 import json
+import json
 import sqlite3
 import threading
 import time
@@ -555,3 +556,17 @@ def test_a_second_page_fills_in_the_missing_price():
     first = {"name": "Robot Night", "date": "2027-02-02", "city": "", "venue": "", "price": None, "currency": "INR", "url": "u", "source": "s"}
     merged = found_events.merge(found_events.merge([], [first]), [{**first, "price": 300, "city": "Chennai"}])
     assert len(merged) == 1 and (merged[0]["price"], merged[0]["city"], merged[0]["id"]) == (300, "Chennai", "E1")
+
+
+def test_the_agent_stays_in_the_city_the_user_named(runner, site):
+    tasks, model = runner(plan(), call("browser_navigate", url="https://www.eventbrite.com/d/india--chennai/ai/"), done("Nothing found."))
+    view = wait(tasks, go(tasks, site, "Find technology events in Bangalore"))
+    rules = model.requests[1][0]["content"]
+    assert "india--bengaluru/technology/" in rules and "allevents.in/bangalore/technology" in rules and "chennai" not in rules.lower()
+    assert "lists events in Chennai" in json.dumps(view["events"])
+    from app.agent.found_events import wrong_city
+    for url, asked, other in (("https://allevents.in/chennai/technology", "events in Bengaluru", "chennai"), ("https://allevents.in/bangalore/all", "events in Bengaluru", ""),
+                              ("https://allevents.in/chennai", "Chennai or Bengaluru?", ""), ("https://allevents.in/chennai", "Find AI events", ""),
+                              ("https://allevents.in/chennai/some-event/80003710336824", "events in Bengaluru", ""), ("https://www.meetup.com/find/in--new-delhi/ai/", "AI in Delhi", ""),
+                              ("https://www.meetup.com/find/in--pune/ai/", "AI in Delhi", "pune")):
+        assert wrong_city(url, asked) == other, url

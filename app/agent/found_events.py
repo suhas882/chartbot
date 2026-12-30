@@ -126,6 +126,35 @@ ABOUT_EVENTS = re.compile(r"\b(?:events?|concerts?|gigs?|festivals?|meet-?ups?|c
 REFERS_BACK = re.compile(r"^\s*(?:and|also|but|only|for|what about|how about)\b|\b(?:it|them|those|these|that one|the (?:first|second|third|last|same|cheapest|best) (?:one)?|again)\b", re.I)
 
 
+CITY_NAMES = {"bangalore": "bengaluru", "bombay": "mumbai", "madras": "chennai", "calcutta": "kolkata", "gurgaon": "gurugram", "delhi": "new delhi"}
+CITIES = re.compile(r"\b(new[ -]delhi|delhi|bengaluru|bangalore|chennai|madras|mumbai|bombay|hyderabad|pune|kolkata|calcutta|goa|ahmedabad|jaipur|kochi|gurugram|gurgaon|noida|coimbatore|visakhapatnam)\b", re.IGNORECASE)
+# Pages that list the events of one city. Pages of single events are left out, since their addresses do not have to match.
+CITY_LIST = re.compile(r"(?:allevents\.in/([\w-]+)(?:/[\w-]+)?|eventbrite\.[a-z.]+/d/india--([\w-]+)(?:/[^?#]*)?|meetup\.com/find/in--([\w-]+)(?:/[^?#]*)?)/?(?:[?#].*)?$", re.IGNORECASE)
+TOPICS = {"artificial-intelligence": r"\bai\b|artificial intelligence|machine learning", "music": r"\bmusic|concert|\bgigs?\b", "business": r"\bbusiness|startup|founder", "art": r"\barts?\b|exhibition"}
+
+
+def cities_in(text: str) -> List[str]:
+    """Indian cities named in a text, under their present names."""
+    names = [m.lower().replace("-", " ") for m in CITIES.findall(text)]
+    return list(dict.fromkeys(CITY_NAMES.get(n, n) for n in names))
+
+
+def example_lists(task: str) -> str:
+    """Addresses that list events, already filled in for this task, since models tend to copy examples as they are."""
+    city = (cities_in(task) or ["mumbai"])[0].replace(" ", "-")
+    topic = next((t for t, words in TOPICS.items() if re.search(words, task, re.IGNORECASE)), "technology")
+    short = "ai" if topic == "artificial-intelligence" else topic
+    return f"https://allevents.in/{'bangalore' if city == 'bengaluru' else city}/{topic}, https://www.eventbrite.com/d/india--{city}/{short}/ and https://www.meetup.com/find/in--{city}/{short}/"
+
+
+def wrong_city(url: str, asked: str) -> str:
+    """The city whose events this address lists, if the user asked only for other cities."""
+    listed = CITY_LIST.search(url)
+    there = cities_in(next(filter(None, listed.groups()))) if listed else []
+    wanted = cities_in(asked)
+    return there[0] if there and wanted and there[0] not in wanted else ""
+
+
 def skip_menus(text: str) -> str:
     """Shops and portals start with long menus and filters, in short lines. Begin at the first real sentence or title."""
     at = 0
