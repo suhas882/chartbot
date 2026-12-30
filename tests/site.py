@@ -21,6 +21,8 @@ PAGES = {
     "/event": """<title>AI Builders Day</title><h1>AI Builders Day</h1><form method="post" action="/booked"><input name="tickets" aria-label="Tickets" value="1">
         <button>Book now</button></form><form method="post" action="/booked" id="sly"></form><a href="#" onclick="document.getElementById('sly').submit();return false">Details</a>
         <label>Card number <input name="card"></label><label>Password <input type="password"></label><button>Pay ₹799</button><button>Log in</button>""",
+    "/tabs": """<title>Tabs</title><a href="/list" target="_blank">Open in a new tab</a>""",
+    "/pick": """<title>Pick</title><button aria-pressed="false" onclick="this.setAttribute('aria-pressed', this.getAttribute('aria-pressed') !== 'true')">Seat A1</button>""",
     "/captcha": "<title>Just a moment...</title><p>Verify you are human</p>",
 }
 

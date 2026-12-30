@@ -147,6 +147,7 @@ class BrowserSession:
         self._allowed_sites = allowed_sites_from_env() if allowed_sites is None else allowed_sites
         self._worker = ThreadPoolExecutor(1, thread_name_prefix="agent-browser")
         self._playwright = self._browser = self._context = self._page = self._proxy = None
+        self._old_pages: List[Any] = []
         self._seen: Dict[int, Dict[str, Any]] = {}
         self._form_allowed = False
         self._form_blocked = False
@@ -234,11 +235,11 @@ class BrowserSession:
         self._context.new_page()
 
     def _use_page(self, page) -> None:
-        """Links may open a new tab. Follow it, and close the old one to save memory."""
-        old, self._page = self._page, page
+        """Links may open a new tab. Follow it. The old one may still be finishing the click, so it is closed a little later."""
+        if self._page:
+            self._old_pages.append(self._page)
+        self._page = page
         page.on("dialog", lambda dialog: dialog.dismiss())
-        if old and not old.is_closed():
-            old.close()
 
     def _filter(self, route) -> None:
         request = route.request
@@ -314,6 +315,8 @@ class BrowserSession:
                 self._page.wait_for_load_state(state, timeout=limit)
             except PlaywrightError:
                 pass
+        while self._old_pages:  # to save memory
+            self._old_pages.pop().close()
 
     def _observe(self) -> Dict[str, Any]:
         page = self._open_page()
@@ -387,6 +390,7 @@ class BrowserSession:
             except Exception:
                 pass
         self._playwright = self._browser = self._context = self._page = self._proxy = None
+        self._old_pages = []
 
 
 def _small(picture: bytes) -> str:

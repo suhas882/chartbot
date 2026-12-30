@@ -58,6 +58,14 @@ def test_follows_links_between_pages(browser, site):
     assert browser.observe()["url"] == f"{site}/list"
 
 
+def test_a_link_in_a_new_tab_is_followed_and_the_old_tab_closed(browser, site):
+    for _ in range(3):
+        browser.navigate(f"{site}/tabs")
+        browser.click(ref(browser.observe(), "Open in a new tab"))
+        assert browser.observe()["url"] == f"{site}/list"
+        assert browser._run(lambda: len(browser._context.pages)) == 1
+
+
 def test_a_dropped_connection_is_tried_again(browser, site):
     assert browser.navigate(f"{site}/flaky")["title"] == "Back"
 

@@ -155,7 +155,7 @@ def _event_lines(events: List[Dict[str, Any]], limit: int = 16, budget: Optional
 def _page_lines(page: Dict[str, Any], collected: bool) -> str:
     """Shorter once events are collected, because then the page matters less than the list."""
     def element(e):
-        extra = [e["value"] and f"value “{e['value']}”", e["state"], "disabled" if e["disabled"] else "",
+        extra = [e["value"] and f"value “{e['value']}”", "SELECTED" if e["state"] else "", "disabled" if e["disabled"] else "",
                  e["options"] and "options: " + ", ".join(e["options"][:8])]
         extra = [x for x in extra if x]
         return f"[{e['ref']}] {e['role']} “{e['name'][:70]}”" + (f" ({'; '.join(extra)})" if extra else "")
@@ -170,6 +170,9 @@ def _page_lines(page: Dict[str, Any], collected: bool) -> str:
             lines.append("(more elements: scroll, or use browser_read_page to find words)")
             break
         lines.append(line)
+    selected = [e["name"][:70] for e in page["elements"] if e["state"]]
+    if selected:
+        note += f"\nSelected now: {', '.join(selected[:10])}. Clicking a selected element again switches it off."
     return (f"{page['title']} — {page['url']} (seen {min(page['scrolled'], 100)}% of the page){note}\n"
             f"<page_text>\n{page['text'][:700 if collected else 1500]}\n</page_text>\nElements you can use:\n"
             + "\n".join(lines))
@@ -214,7 +217,7 @@ def _numbers(text: str) -> List[int]:
 
 
 def _links(text: str) -> List[str]:
-    return [u.rstrip(".,;:") for u in re.findall(r"(?:https?://|(?<![\w/:.])/(?:seats|payment)\?)[^\s\"'<>)\]|]+", text)]
+    return [u.rstrip(".,;:*_") for u in re.findall(r"(?:https?://|(?<![\w/:.])/(?:seats|payment)\?)[^\s\"'<>)\]|`]+", text)]
 
 
 def _note(text: str) -> str:
@@ -469,7 +472,7 @@ def verify(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
             if problem:
                 outcome = {"ok": False, "result": problem}
             else:
-                outcome["result"] += f" Checked: the page is now “{after['title']}” at {after['url']}."
+                outcome["result"] += _switched(call, before, after) + f" Checked: the page is now “{after['title']}” at {after['url']}."
     rejected = state["decision"] == "rejected"
     ctx.report("result", "Verified" if outcome["ok"] else "Skipped, as you asked" if rejected else "That didn’t work", outcome["result"][:900], outcome["ok"])
     if state["decision"] == "approved":
@@ -479,6 +482,14 @@ def verify(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
 
 
 UNCHANGED = "Nothing changed on the page."
+
+
+def _switched(call: Dict[str, Any], before: Optional[Dict[str, Any]], after: Dict[str, Any]) -> str:
+    """Whether a click selected something or undid an earlier selection."""
+    old, new = (next((e for e in (page or {}).get("elements", []) if str(e["ref"]) == str(call["args"].get("ref"))), None) for page in (before, after))
+    if call["name"] != "browser_click" or not old or not new or old["state"] == new["state"]:
+        return ""
+    return f" “{new['name']}” is now selected." if new["state"] else f" “{new['name']}” is NO LONGER selected, because it was selected before this click."
 
 
 def _problem(call: Dict[str, Any], before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]]) -> str:
@@ -505,7 +516,8 @@ def review(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     ctx.report("review", "Verifying the final answer")
     done = [a for a in state["approvals"] if a.get("worked")]
     prices = unsupported_prices(re.sub(r"\b(?:Rs\.?|INR)\s*(?=\d)", "₹", answer), [" ".join(map(str, state["known"])), state["task"], state.get("background", "")])
-    known_links = {u.rstrip("/") for u in [*state["links"], *_links(state.get("background", ""))]}
+    known_links = {u.rstrip("/") for u in [*state["links"], *_links(state.get("background", "")), *_links(state["task"])]}
+    known_links |= {"/" + u.split("/", 3)[3] for u in known_links if u.count("/") > 2 and ctx.browser.is_own(u)}  # own pages may be named without the site
     links = [u for u in _links(answer) if u.rstrip("/") not in known_links]
     problems = []
     if not answer:

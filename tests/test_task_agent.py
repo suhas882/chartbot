@@ -238,6 +238,21 @@ def test_going_in_circles_after_comparing_ends_in_an_answer(runner, site):
     assert view["answer"] == "AI Builders Day fits." and model.offered == []  # a plain text answer is enough at the end
 
 
+def test_the_model_is_told_what_a_click_selected_or_undid(runner, site):
+    tasks, model = runner(plan(), call("browser_navigate", url=f"{site}/pick"), on("Seat A1"), on("Seat A1"), done())
+    wait(tasks, go(tasks, site))
+    first, second = model.requests[3][-1]["content"], model.requests[4][-1]["content"]
+    assert "Selected now: Seat A1" in first and "is now selected" in first
+    assert "NO LONGER selected" in second and "Selected now" not in second
+
+
+def test_links_from_the_task_and_own_pages_are_known(runner, live_app):
+    answer = "I opened `/seats?event_id=2&schedule_id=3` and **/seats?event_id=2&schedule_id=4**."
+    tasks, _ = runner(plan(), call("browser_navigate", url="/seats?event_id=2&schedule_id=3"), done(answer))
+    view = wait(tasks, go(tasks, live_app, "Open /seats?event_id=2&schedule_id=4 too"))
+    assert view["answer"] == answer and not view["warnings"]
+
+
 def test_websites_with_a_human_check_are_left(runner, site):
     tasks, model = runner(plan(), call("browser_navigate", url=f"{site}/captcha"), done("Blocked there."))
     view = wait(tasks, go(tasks, site))
