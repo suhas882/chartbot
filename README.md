@@ -110,6 +110,7 @@ The SQLite database (`data/events.db`) contains 7 interrelated tables with stric
 3. **Install dependencies**:
    ```bash
    pip install -r requirements.txt
+   python -m playwright install --only-shell chromium   # only for Agent Mode
    ```
 
 4. **Initialize the database**:
@@ -145,6 +146,15 @@ docker exec -it local_ollama_engine ollama pull llama3.2:3b
 ```
 
 Access the application at `http://localhost:8000`.
+
+---
+
+## 🧭 Agent Mode
+
+Give Chartbot a task and it carries it out in a real browser: *"Find upcoming AI events in Chennai, compare their dates and prices,
+identify the best options within ₹5,000, and prepare an event plan."* It plans, opens websites, checks each action, and asks before
+anything is booked, paid or sent. Built with LangGraph, LangChain, Playwright and an MCP client.
+See **[AGENT_MODE.md](AGENT_MODE.md)** for how it works, setup, deployment and tests.
 
 ---
 
@@ -220,6 +230,7 @@ Without a key, a small built-in planner still handles budgets and reservations, 
 
 ```bash
 pip install -r requirements-dev.txt
+python -m playwright install --only-shell chromium
 python -m pytest
 ```
 

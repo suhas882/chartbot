@@ -76,7 +76,7 @@ class ToolCallingClient:
         headers = {"Content-Type": "application/json", "User-Agent": "event-assistant/1.0"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        body = {"model": self.model, "messages": messages, "tools": tools, "tool_choice": "auto"}
+        body = {"model": self.model, "messages": messages, **({"tools": tools, "tool_choice": "auto"} if tools else {"max_tokens": 700})}
         if self.provider != "Gemini":  # newer Gemini models do not take sampling settings
             body["temperature"] = 0.2
         if self._reasoning_effort:

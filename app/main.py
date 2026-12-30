@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from typing import Dict, Any, List, Literal, Optional
 from uuid import UUID, uuid4
-from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, Form
+from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, Form, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app.config import (
-    BASE_DIR, RAW_DOCS_DIR, CHROMA_DIR, REPORTS_DIR,
+    BASE_DIR, DATA_DIR, RAW_DOCS_DIR, CHROMA_DIR, REPORTS_DIR,
     DEFAULT_LLM_MODEL, EMBEDDING_MODEL_NAME, LOCAL_ONLY_MODE
 )
 from app.core.ingestion import DocumentIngestionEngine
@@ -19,6 +19,7 @@ from app.core.llm import LocalLLMClient
 from app.agent.permissions import gatekeeper
 from app.agent.router import AgentRouter
 from app.agent.event_agent import EventAgent
+from app.agent.task_runs import RunProblem, TaskRun, TaskRunner
 from app.mcp_server import MCP_PATH, McpEndpoint
 from app.core.cloud_llm import ToolCallingClient
 from app.core.db_security import DatabaseSecurityEngine
@@ -38,6 +39,7 @@ vector_store = HybridVectorStore()
 llm_client = LocalLLMClient()
 router = AgentRouter(vector_store, llm_client)
 agent = EventAgent(router, ToolCallingClient.all_from_env())
+task_runner = TaskRunner(agent.clients, DATA_DIR / "agent_runs.db")
 mcp_endpoint = McpEndpoint(router.event_db)
 
 app = FastAPI(
@@ -60,7 +62,7 @@ app.add_middleware(
 @app.middleware("http")
 async def add_no_cache_headers(request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/static") or request.url.path in {"/", "/seats", "/payment"}:
+    if request.url.path.startswith("/static") or request.url.path in {"/", "/seats", "/payment", "/agent"}:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -95,6 +97,14 @@ class CheckoutRequest(BaseModel):
 
 class PayRequest(BaseModel):
     method: Literal["upi", "card", "netbanking"]
+
+class TaskRequest(BaseModel):
+    task: str = Field(min_length=3, max_length=1000)
+    conversation_id: UUID
+
+class TaskApprovalRequest(BaseModel):
+    approval_id: str
+    approve: bool
 
 class CreateEventRequest(BaseModel):
     name: str
@@ -140,6 +150,7 @@ def get_health() -> Dict[str, Any]:
             "recent_errors": agent.last_errors,
             "cloud": bool(agent.client and agent.client.is_cloud)
         },
+        "agent_mode": {"available": not task_runner.available, "reason": task_runner.available},
         "llm_engine": {
             "target_model": DEFAULT_LLM_MODEL,
             "ollama_available": ollama_info["available"],
@@ -344,6 +355,62 @@ def confirm_action_endpoint(request: ConfirmRequest) -> Dict[str, Any]:
     agent.record_outcome(ticket.conversation_id, result["message"])
     return {"status": "APPROVED", "message": result["message"]}
 
+# ---- Agent Mode: tasks carried out in a browser ----
+
+def _own_url(request: Request) -> str:
+    """This site's address for the agent's browser. Never taken from the Host header, which a visitor controls."""
+    public = os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL")
+    server = request.scope.get("server") or ("127.0.0.1", 8000)
+    return public.rstrip("/") if public else f"http://127.0.0.1:{server[1]}"
+
+def _find_run(run_id: UUID) -> TaskRun:
+    run = task_runner.get(str(run_id))
+    if run is None:
+        raise HTTPException(status_code=404, detail="This task was not found.")
+    return run
+
+@app.post("/api/agent/runs")
+def start_task(body: TaskRequest, request: Request) -> Dict[str, Any]:
+    try:
+        run = task_runner.start(body.task, str(body.conversation_id), _own_url(request))
+    except RunProblem as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return task_runner.view(run)
+
+@app.get("/api/agent/runs/{run_id}")
+def follow_task(run_id: UUID, after: int = 0) -> Dict[str, Any]:
+    """Progress so far. `after` leaves out the first events, which the page already has."""
+    return task_runner.view(_find_run(run_id), max(after, 0))
+
+@app.get("/api/agent/runs/{run_id}/screenshot")
+def task_screenshot(run_id: UUID) -> Response:
+    picture = _find_run(run_id).picture
+    if picture is None:
+        raise HTTPException(status_code=404, detail="There is no screenshot yet.")
+    return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+@app.post("/api/agent/runs/{run_id}/approval")
+def answer_task(run_id: UUID, body: TaskApprovalRequest) -> Dict[str, str]:
+    try:
+        task_runner.answer(_find_run(run_id), body.approval_id, body.approve)
+    except RunProblem as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"status": "APPROVED" if body.approve else "REJECTED"}
+
+@app.post("/api/agent/runs/{run_id}/stop")
+def stop_task(run_id: UUID) -> Dict[str, str]:
+    task_runner.stop(_find_run(run_id))
+    return {"status": "STOPPING"}
+
+@app.post("/api/agent/runs/{run_id}/resume")
+def resume_task(run_id: UUID, request: Request) -> Dict[str, Any]:
+    run = _find_run(run_id)
+    try:
+        task_runner.resume(run, _own_url(request))
+    except RunProblem as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return task_runner.view(run)
+
 @app.get("/api/documents")
 def list_documents() -> List[Dict[str, Any]]:
     return vector_store.list_documents()
@@ -461,8 +528,9 @@ app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 @app.get("/seats")
 @app.get("/payment")
+@app.get("/agent")
 def serve_booking_page():
-    """Serve the seat selection and demo payment views."""
+    """Serve the seat selection, demo payment and Agent Mode views."""
     return FileResponse(FRONTEND_DIR / "index.html")
 @app.get("/")
 def serve_index():

@@ -20,6 +20,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Browser for Agent Mode, with the system libraries it needs
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*
+
 # Copy application source code and assets
 COPY app/ ./app/
 COPY frontend/ ./frontend/

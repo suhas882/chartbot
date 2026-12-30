@@ -9,4 +9,5 @@ __pycache__
 env/
 venv/
 *.sqlite3-journal
+data/agent_runs.db*
 .DS_Store

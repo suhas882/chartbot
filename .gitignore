@@ -31,3 +31,6 @@ cloudflared.exe
 
 # Demo ticket holds created while the app runs
 data/reservations.db*
+
+# Saved Agent Mode tasks
+data/agent_runs.db*

@@ -1,0 +1,175 @@
+"""Events the task agent has collected: reading them from pages, comparing them and adding up costs, all without a model."""
+
+import html
+import json
+import re
+from typing import Any, Dict, Iterable, List, Optional
+from urllib.parse import urlsplit
+
+MAX_EVENTS = 40
+DEMO_SOURCE = "Chartbot demo catalogue"
+
+
+def _text(value: Any, limit: int = 140) -> str:
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("@value") or ""
+    if isinstance(value, list):
+        value = value[0] if value else ""
+        return _text(value, limit)
+    return re.sub(r"\s+", " ", html.unescape(str(value or ""))).strip()[:limit]
+
+
+def _number(value: Any) -> Optional[float]:
+    match = re.search(r"\d+(?:\.\d+)?", str(value if value is not None else "").replace(",", ""))
+    return float(match.group()) if match else None
+
+
+def _nodes(data: Any, depth: int = 0) -> Iterable[Dict[str, Any]]:
+    if depth > 8:
+        return
+    if isinstance(data, list):
+        for item in data[:200]:
+            yield from _nodes(item, depth + 1)
+    elif isinstance(data, dict):
+        yield data
+        for key in ("@graph", "itemListElement", "item", "event", "events", "subEvent", "mainEntity"):
+            if key in data:
+                yield from _nodes(data[key], depth + 1)
+
+
+def from_structured_data(blocks: List[str], page_url: str) -> List[Dict[str, Any]]:
+    """Read schema.org events, the format that event sites publish for search engines."""
+    found: Dict[tuple, Dict[str, Any]] = {}
+    for block in blocks:
+        try:
+            data = json.loads(block, strict=False)
+        except ValueError:
+            continue
+        for node in _nodes(data):
+            kinds = node.get("@type") or ""
+            if not any(str(k).endswith("Event") for k in (kinds if isinstance(kinds, list) else [kinds])) or not node.get("name"):
+                continue
+            place = node.get("location")
+            place = (place[0] if place else {}) if isinstance(place, list) else place or {}
+            address = place.get("address") if isinstance(place, dict) else ""
+            city = _text(address.get("addressLocality"), 60) if isinstance(address, dict) else ""
+            offers = node.get("offers") or []
+            offers = [o for o in (offers if isinstance(offers, list) else [offers]) if isinstance(o, dict)]
+            prices = [p for o in offers for p in [_number(o.get("lowPrice", o.get("price")))] if p is not None]
+            free = node.get("isAccessibleForFree") in (True, "true", "True")
+            if not free:  # sites write 0 when the organiser gave no price, so 0 alone does not mean free
+                prices = [p for p in prices if p > 0]
+            event = {
+                "name": _text(node["name"]), "date": _text(node.get("startDate"), 10), "city": city, "venue": _text(place, 80),
+                "price": min(prices) if prices else 0.0 if free else None,
+                "currency": next((_text(o["priceCurrency"], 3).upper() for o in offers if o.get("priceCurrency")), "INR" if not prices else ""),
+                "url": _text(node.get("url"), 300) or page_url, "source": urlsplit(page_url).hostname or "",
+            }
+            found.setdefault((event["name"].lower(), event["date"]), event)
+    return list(found.values())
+
+
+def from_mcp(result: Any) -> List[Dict[str, Any]]:
+    """Events in the shape that Chartbot's own search_events tool returns."""
+    rows = result.get("events") if isinstance(result, dict) else None
+    return [{"name": r["event"], "date": r.get("date", ""), "city": r.get("city", ""), "venue": r.get("venue", ""), "price": r.get("from_price"),
+             "currency": "INR", "url": r.get("link", ""), "source": DEMO_SOURCE}
+            for r in rows or [] if isinstance(r, dict) and r.get("event") and not r.get("ended")]
+
+
+def grounded(event: Dict[str, Any], page_text: str) -> Optional[Dict[str, Any]]:
+    """Keep only what the page really says, since these details were read by a model."""
+    text = re.sub(r"\s+", " ", page_text).lower()
+    name = _text(event.get("name"))
+    if len(name) < 3 or name.lower() not in text:
+        return None
+    numbers = {float(n) for n in re.findall(r"\d+(?:\.\d+)?", text.replace(",", ""))}
+    price, date = _number(event.get("price")), _text(event.get("date"), 10)
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) or float(date[8:]) not in numbers:
+        date = ""
+    if price == 0 and "free" not in text or price and price not in numbers:
+        price = None
+    return {"name": name, "date": date, "city": _text(event.get("city"), 60), "venue": _text(event.get("venue"), 80), "price": price,
+            "currency": _text(event.get("currency"), 3).upper() or "INR"}
+
+
+def merge(known: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Add events, or fill in what was missing when a second page tells more about the same one."""
+    result = [dict(e) for e in known]
+    for event in new:
+        same = next((e for e in result if e["name"].lower() == event["name"].lower() and e["source"] == event["source"]
+                     and (not e["date"] or not event["date"] or e["date"] == event["date"])), None)
+        if same:
+            if event.get("price") is not None:
+                same.update(price=event["price"], currency=event["currency"])
+            same.update({k: event[k] for k in ("date", "city", "venue", "url") if event.get(k) and not same.get(k)})
+        elif len(result) < MAX_EVENTS:
+            result.append({"id": f"E{len(result) + 1}", **event})
+    return result
+
+
+def fill_in(known: List[Dict[str, Any]], event_id: str, found: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Complete one event with what its own page says."""
+    result = [dict(e) for e in known]
+    event = next(e for e in result if e["id"] == event_id)
+    detail = next((f for f in found if f["name"].lower() == event["name"].lower()), None)
+    if detail:
+        if detail["price"] is not None:
+            event.update(price=detail["price"], currency=detail["currency"])
+        event.update({k: detail[k] for k in ("date", "city", "venue") if detail[k] and not event[k]})
+    return result
+
+
+BUDGET = re.compile(r"\b(?:under|within|below|less than|up to|upto|at most|max(?:imum)?(?: of)?|budget(?: of| is)?)\s*(?:a budget of\s*)?(?:₹|rs\.?|inr)?\s*(\d[\d,]*)(k\b)?(?!\s*(?:km|min|hour|day|week|month|people|person|event|option|seat|ticket))", re.I)
+
+
+def budget_in(task: str) -> Optional[float]:
+    """The budget named in a task, such as "within ₹5,000"."""
+    found = BUDGET.search(task)
+    return float(found[1].replace(",", "")) * (1000 if found[2] else 1) if found else None
+
+
+def over_budget(events: List[Dict[str, Any]], budget: Optional[float]) -> List[Dict[str, Any]]:
+    """Events that cost more than the whole budget even for one person."""
+    return [e for e in events if budget and e["price"] is not None and e["currency"] == "INR" and e["price"] > budget]
+
+
+def pick(events: List[Dict[str, Any]], ids: str) -> List[Dict[str, Any]]:
+    """Events by their ids, given as "E1,E4". No ids means all of them."""
+    wanted = re.findall(r"E\d+", (ids or "").upper())
+    if not wanted:
+        return events
+    by_id = {e["id"]: e for e in events}
+    missing = [i for i in wanted if i not in by_id]
+    if missing:
+        raise ValueError(f"No collected event has the id {', '.join(missing)}. Ids: {', '.join(by_id) or 'none yet'}.")
+    return [by_id[i] for i in dict.fromkeys(wanted)]
+
+
+def compare(events: List[Dict[str, Any]], people: int, budget: Optional[float], today: str) -> Dict[str, Any]:
+    """Rank upcoming events by total cost. Unknown and foreign prices are listed apart instead of guessed."""
+    rows, unknown, past = [], [], 0
+    for e in events:
+        if e["date"] and e["date"] < today:
+            past += 1
+        elif e["price"] is None or e["currency"] != "INR":
+            unknown.append({"id": e["id"], "name": e["name"], "date": e["date"],
+                            "price": "not shown" if e["price"] is None else f"{e['price']:g} {e['currency']}"})
+        else:
+            total = e["price"] * people
+            row = {"id": e["id"], "name": e["name"], "date": e["date"] or "not shown", "city": e["city"], "price_each": e["price"], "total": total, "source": e["source"]}
+            if budget is not None:
+                row["within_budget"] = total <= budget
+                row["left_over" if total <= budget else "over_by"] = abs(budget - total)
+            rows.append(row)
+    rows.sort(key=lambda r: (not r.get("within_budget", True), r["total"], r["date"]))
+    return {"people": people, "budget": budget, "currency": "INR", "ranked": rows[:12], "price_unknown": unknown[:8], "past_events_left_out": past}
+
+
+def budget_for(events: List[Dict[str, Any]], people: int, budget: float) -> Dict[str, Any]:
+    unusable = [e["name"] for e in events if e["price"] is None or e["currency"] != "INR"]
+    if unusable:
+        raise ValueError(f"No rupee price is known for: {', '.join(unusable)}. Open the event's page to find it, or leave it out.")
+    lines = [{"id": e["id"], "name": e["name"], "price_each": e["price"], "people": people, "total": e["price"] * people} for e in events]
+    total = sum(line["total"] for line in lines)
+    return {"lines": lines, "total": total, "budget": budget, "within_budget": total <= budget, "left_over": max(0, budget - total), "over_by": max(0, total - budget)}

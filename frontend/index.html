@@ -5,13 +5,14 @@
   <meta name="theme-color" content="#f8f7f4"><title>Chartbot — Event discovery</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=11">
+  <link rel="stylesheet" href="/static/style.css?v=12">
 </head>
 <body>
 <div class="app-shell">
   <aside class="sidebar" id="sidebar">
     <a class="brand" href="#" aria-label="Chartbot home"><span class="brand-mark"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M7 25.5 13 19l4.3 4.1L28.5 11"/><path d="M21.5 11h7v7"/></svg></span><span><strong>chartbot</strong><small>EVENT DISCOVERY</small></span></a>
     <button class="new-chat" id="clearChatBtn" type="button"><span class="plus">+</span> New conversation</button>
+    <a class="agent-nav" id="agentNav" href="/agent"><span class="starter-icon violet">➤</span><span><strong>Agent Mode</strong><small>Give it a task to do in a browser</small></span></a>
     <div class="side-label">DISCOVER</div>
     <p class="side-hint">Choose a question to get started</p>
     <div class="starter-list">
@@ -57,11 +58,30 @@
         <label class="pay-method"><input type="radio" name="method" value="upi" checked><span>UPI</span></label><label class="pay-method"><input type="radio" name="method" value="card"><span>Card</span></label><label class="pay-method"><input type="radio" name="method" value="netbanking"><span>Net banking</span></label>
         <button class="pay-btn" id="payBtn" type="submit">Pay</button><p class="booking-error" id="payError" role="alert"></p></form></div>
     </section>
+    <section class="seat-page agent-page hidden" id="agentPage">
+      <div class="seat-page-top"><a class="back-link" href="/">← <span>Back to chat</span></a><span class="seat-demo-tag">AGENT MODE</span></div>
+      <div class="agent-wrap">
+        <div class="seat-page-heading" id="agentIntro"><div class="welcome-kicker"><span class="sparkle">✳</span> BROWSER AGENT</div><h1>Give it a task.</h1><p class="welcome-copy">It plans the work, opens real websites, checks what it finds and asks you before anything is booked, paid or sent.</p>
+          <div class="agent-examples"><button type="button" data-task="Find upcoming AI events in Chennai, compare their dates and prices, identify the best options within ₹5,000, and prepare an event plan.">AI events in Chennai within ₹5,000</button><button type="button" data-task="Look for technology events in Bengaluru on two different websites and tell me which one starts first.">Compare two event websites</button><button type="button" data-task="On Chartbot's own site, open the seat page for Neon Nights in Mumbai, choose 2 General Lawn seats and continue to payment.">Choose seats on Chartbot</button></div></div>
+        <form class="agent-form" id="agentForm"><textarea id="agentTask" rows="2" maxlength="1000" placeholder="Describe what you want done…" aria-label="Task for the agent" required></textarea><div class="agent-controls"><button class="pay-btn" id="agentStart" type="submit">Start</button><button class="agent-stop hidden" id="agentStop" type="button">Stop</button></div></form>
+        <p class="booking-error" id="agentError" role="alert"></p>
+        <div class="hidden" id="agentLive">
+          <div class="agent-now"><span class="agent-status" id="agentStatus" data-status="running">Working</span><strong id="agentActivity" role="status">Starting…</strong><p id="agentTaskShown"></p></div>
+          <div id="agentApproval" aria-live="assertive"></div>
+          <div class="agent-result hidden" id="agentResult"></div>
+          <div class="agent-grid">
+            <div class="ticket-panel"><div class="panel-heading"><div><strong>Browser</strong><small class="agent-url" id="agentUrl">No page open</small></div></div><div class="agent-screen"><img class="hidden" id="agentShot" alt="Latest screenshot of the agent’s browser"><p id="agentShotEmpty">The page will appear here once the agent opens one.</p></div></div>
+            <div class="seat-panel"><div class="panel-heading"><div><strong>Plan</strong><small>Updated as the agent works</small></div></div><ol class="agent-plan" id="agentPlan"></ol><div class="panel-heading"><div><strong>Steps</strong><small>Open a step to see its result</small></div></div><ol class="agent-steps-list" id="agentSteps"></ol></div>
+          </div>
+        </div>
+      </div>
+    </section>
     <button class="scroll-latest hidden" id="scrollLatestBtn" type="button" aria-label="Scroll to latest reply">↓ <span>Latest reply</span></button>
     <footer class="composer-area"><form id="chatForm" class="composer"><textarea id="userInput" rows="1" placeholder="Ask about events, tickets, seats, or venues…" aria-label="Chat message" required></textarea><button class="voice-btn hidden" id="micBtn" type="button" aria-label="Ask by voice" aria-pressed="false" title="Ask by voice. Your browser turns speech into text, which may use its maker’s online service"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button><button class="send-btn" id="sendBtn" type="submit" aria-label="Send message"><svg viewBox="0 0 24 24"><path d="M4.5 12 20 4l-5.5 16-2.8-6.2L4.5 12Z"/><path d="m11.7 13.8 4-4"/></svg></button></form><p class="voice-status" id="voiceStatus" role="status"></p><div class="composer-meta"><span><kbd>Enter</kbd> to send <span class="meta-dot">·</span> <kbd>Shift + Enter</kbd> for a new line</span><span>Powered by <b id="activeModel">Ollama · Llama</b></span></div></footer>
   </main>
 </div>
-<script src="/static/app.js?v=11"></script>
-<script src="/static/booking.js?v=11"></script>
-<script src="/static/voice.js?v=11"></script>
+<script src="/static/app.js?v=12"></script>
+<script src="/static/booking.js?v=12"></script>
+<script src="/static/agent.js?v=12"></script>
+<script src="/static/voice.js?v=12"></script>
 </body></html>

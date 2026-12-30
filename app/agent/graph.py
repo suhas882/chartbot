@@ -16,6 +16,7 @@ from typing import Annotated, Any, Dict, List, Sequence, TypedDict
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.runtime import Runtime
@@ -57,8 +58,8 @@ class TeamChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "chartbot"
 
-    def bind_tools(self, tools: Sequence[Dict[str, Any]], **kwargs: Any):
-        return self.bind(tools=list(tools), **kwargs)
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any):
+        return self.bind(tools=[t if isinstance(t, dict) else convert_to_openai_tool(t) for t in tools], **kwargs)
 
     def _generate(self, messages: List[BaseMessage], stop=None, run_manager=None, *, tools=(), timeout=CALL_SECONDS,
                   **kwargs: Any) -> ChatResult:

@@ -188,6 +188,7 @@ sudo certbot --nginx -d yourdomain.com
      - `OLLAMA_HOST=http://127.0.0.1:11434` (If using external Ollama)
      - `GROQ_API_KEY` or `GEMINI_API_KEY` (Connects the event agent to a cloud model)
      - `ADMIN_API_KEY` (A long random value; unlocks admin endpoints)
+   - **Memory:** 1 GB or more if you want Agent Mode, which opens a browser. See [AGENT_MODE.md](AGENT_MODE.md#deploy-to-render).
 
 ---
 

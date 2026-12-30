@@ -52,6 +52,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const body = rows.slice(hasHead ? 2 : 0).filter(row => !isRule(row)).map(row => html(row, "td")).join("");
     return `<div class="table-wrap"><table>${hasHead ? `<thead>${html(rows[0], "th")}</thead>` : ""}<tbody>${body}</tbody></table></div>`;
   }
+  window.chartbot = { renderAnswer, newId: createConversationId }; // shared with Agent Mode
   function addMessage(role, text, loading = false) {
     const row = document.createElement("article"); row.className = `message ${role}-msg`;
     const avatar = role === "user" ? "Y" : "✳";

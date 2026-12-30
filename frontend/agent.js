@@ -1,0 +1,140 @@
+// Agent Mode (/agent): starts a browser task, follows it live and lets the user approve, reject, stop or resume it.
+document.addEventListener("DOMContentLoaded", () => {
+  if (location.pathname !== "/agent") return;
+  const $ = (id) => document.getElementById(id);
+  const make = (tag, className = "", text = "") => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
+  const SAVED = "chartbot-agent-run", CONVERSATION = "chartbot-agent-conversation";
+  const LABELS = { running: "Working", waiting_approval: "Needs you", completed: "Done", stopped: "Stopped", failed: "Failed", interrupted: "Paused" };
+  const form = $("agentForm"), input = $("agentTask"), startBtn = $("agentStart"), stopBtn = $("agentStop");
+  let runId = "", seen = 0, picture = 0, timer = 0, misses = 0, shownApproval = "";
+
+  $("conversation").classList.add("hidden"); document.querySelector(".composer-area").classList.add("hidden"); $("agentPage").classList.remove("hidden");
+  document.querySelector(".crumb").lastChild.textContent = " Agent Mode"; $("agentNav").setAttribute("aria-current", "page");
+
+  async function api(path, body) {
+    const response = await fetch(`/api/agent/runs${path}`, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(new Error(typeof data.detail === "string" ? data.detail : "Something went wrong. Please try again."), { status: response.status });
+    return data;
+  }
+  function conversationId() {
+    let id = sessionStorage.getItem(CONVERSATION);
+    if (!id) { id = window.chartbot.newId(); sessionStorage.setItem(CONVERSATION, id); }
+    return id;
+  }
+  function setBusy(busy) { startBtn.disabled = busy; input.disabled = busy; stopBtn.classList.toggle("hidden", !busy); stopBtn.disabled = false; }
+
+  function reset() {
+    clearTimeout(timer); seen = 0; picture = 0; misses = 0; shownApproval = "";
+    $("agentSteps").replaceChildren(); $("agentPlan").replaceChildren(); $("agentApproval").replaceChildren(); $("agentResult").replaceChildren();
+    $("agentResult").classList.add("hidden"); $("agentShot").classList.add("hidden"); $("agentShotEmpty").classList.remove("hidden");
+    $("agentUrl").textContent = "No page open"; $("agentError").textContent = ""; $("agentLive").classList.remove("hidden"); $("agentIntro").classList.add("hidden");
+  }
+
+  // ---- Progress ----
+  function addEvent(event) {
+    const list = $("agentSteps");
+    if (event.kind === "result") { // the outcome belongs to the action above it
+      const last = [...list.children].reverse().find(item => item.dataset.kind === "tool" || item.dataset.kind === "review");
+      if (last && !last.dataset.ok) {
+        last.dataset.ok = event.ok ? "yes" : "no"; last.querySelector("i").textContent = event.ok ? "✓" : "!";
+        const more = make("details"); more.append(make("summary", "", event.title), make("pre", "", event.detail)); last.querySelector("div").append(more);
+        return;
+      }
+    }
+    if (event.kind === "think" || event.kind === "wait" && list.lastElementChild?.dataset.kind === "wait" && list.lastElementChild.querySelector("strong").textContent === event.title) return;
+    const item = make("li"); item.dataset.kind = event.kind;
+    if (event.ok !== null) item.dataset.ok = event.ok ? "yes" : "no";
+    const body = make("div"); body.append(make("strong", "", event.title));
+    if (event.detail && event.detail !== event.title && event.kind !== "plan_ready") body.append(make("small", "", event.detail));
+    item.append(make("i", "", event.ok === true ? "✓" : event.ok === false ? "!" : event.kind === "wait" ? "…" : "•"), body,
+      make("time", "", new Date(event.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })));
+    const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    list.append(item); if (atEnd) list.scrollTop = list.scrollHeight;
+  }
+  function showPlan(plan, current, status) {
+    $("agentPlan").replaceChildren(...plan.map((step, i) => {
+      const item = make("li", "", step), done = i + 1 < current;
+      item.className = done ? "done" : i + 1 === current && status !== "completed" ? "now" : ""; return item;
+    }));
+  }
+  function showApproval(approval) {
+    if ((approval?.id || "") === shownApproval) return;
+    shownApproval = approval?.id || "";
+    const box = $("agentApproval"); box.replaceChildren();
+    if (!approval) return;
+    const card = make("div", "approval-card"), buttons = make("div", "approval-actions"), status = make("p", "approval-status"); status.setAttribute("role", "status");
+    card.append(make("strong", "", "Allow this action?"), make("p", "approval-what", approval.title), make("p", "", approval.details));
+    if (approval.url) card.append(make("p", "approval-url", `On ${approval.url}`));
+    for (const [label, approve] of [["Approve", true], ["Reject", false]]) {
+      const button = make("button", approve ? "approve" : "reject", label); button.type = "button";
+      button.addEventListener("click", async () => {
+        buttons.querySelectorAll("button").forEach(b => { b.disabled = true; });
+        try { await api(`/${runId}/approval`, { approval_id: approval.id, approve }); status.textContent = approve ? "Approved." : "Rejected."; follow(); }
+        catch (error) { status.textContent = error.message; if (!error.status) buttons.querySelectorAll("button").forEach(b => { b.disabled = false; }); }
+      });
+      buttons.append(button);
+    }
+    card.append(buttons, status); box.append(card); card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  function showResult(run) {
+    const box = $("agentResult"); box.replaceChildren(); box.classList.remove("hidden");
+    const s = run.summary, title = run.status === "completed" ? (run.completed ? "Task completed" : "Finished, with something missing") : LABELS[run.status];
+    box.append(make("strong", "agent-result-title", title));
+    if (run.message) box.append(make("p", "agent-notice", run.message));
+    if (run.answer) { const body = make("div", "message-body"); body.innerHTML = window.chartbot.renderAnswer(run.answer); body.querySelectorAll("a").forEach(a => { a.target = "_blank"; }); box.append(body); }
+    for (const warning of run.warnings) box.append(make("p", "agent-notice", `Please double-check: ${warning}`));
+    const facts = [`${s.worked} of ${s.actions} actions worked`, `${s.events_found} events collected`, s.sites.length && `Sites: ${s.sites.join(", ")}`,
+      s.approved.length && `You approved: ${s.approved.join("; ")}`, s.rejected.length && `You rejected: ${s.rejected.join("; ")}`].filter(Boolean);
+    const list = make("ul", "agent-facts"); list.append(...facts.map(f => make("li", "", f))); box.append(list);
+    if (run.status === "interrupted") {
+      if (!run.message) box.append(make("p", "", "This task was cut off. It can continue from its last saved step."));
+      const button = make("button", "pay-btn", "Resume task"); button.type = "button";
+      button.addEventListener("click", async () => { button.disabled = true; try { await api(`/${runId}/resume`, {}); box.classList.add("hidden"); setBusy(true); follow(); } catch (error) { $("agentError").textContent = error.message; button.disabled = false; } });
+      box.append(button);
+    }
+  }
+  function show(run) {
+    run.events.forEach(addEvent); seen += run.events.length;
+    $("agentStatus").textContent = LABELS[run.status]; $("agentStatus").dataset.status = run.status; $("agentActivity").textContent = run.activity;
+    showPlan(run.plan, run.current, run.status); showApproval(run.approval);
+    if (run.picture !== picture) {
+      picture = run.picture; $("agentUrl").textContent = run.page_url;
+      $("agentShot").src = `/api/agent/runs/${runId}/screenshot?n=${picture}`; $("agentShot").classList.remove("hidden"); $("agentShotEmpty").classList.add("hidden");
+    }
+  }
+  async function follow() {
+    clearTimeout(timer);
+    const id = runId;
+    try {
+      const run = await api(`/${id}?after=${seen}`);
+      if (id !== runId) return;
+      misses = 0; show(run);
+      if (run.status === "running" || run.status === "waiting_approval") { setBusy(true); timer = setTimeout(follow, 900); }
+      else { setBusy(false); showResult(run); }
+    } catch (error) {
+      if (id !== runId) return;
+      if (error.status === 404) { sessionStorage.removeItem(SAVED); setBusy(false); $("agentError").textContent = "This task is no longer on the server. Please start it again."; $("agentActivity").textContent = "Not running"; return; }
+      if (++misses > 20) { setBusy(false); $("agentError").textContent = "Lost the connection to the server. Reload this page to reconnect."; return; }
+      timer = setTimeout(follow, 2500);
+    }
+  }
+
+  // ---- Controls ----
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const task = input.value.trim(); if (task.length < 3 || startBtn.disabled) return;
+    setBusy(true); $("agentError").textContent = "";
+    try {
+      const run = await api("", { task, conversation_id: conversationId() });
+      reset(); runId = run.run_id; sessionStorage.setItem(SAVED, runId); $("agentTaskShown").textContent = run.task; follow();
+    } catch (error) { setBusy(false); $("agentError").textContent = error.message; }
+  });
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
+  stopBtn.addEventListener("click", async () => { stopBtn.disabled = true; $("agentActivity").textContent = "Stopping…"; try { await api(`/${runId}/stop`, {}); } catch (error) { $("agentError").textContent = error.message; stopBtn.disabled = false; } });
+  document.querySelectorAll("[data-task]").forEach(button => button.addEventListener("click", () => { input.value = button.dataset.task; input.focus(); }));
+
+  fetch("/api/health").then(r => r.json()).then(health => { if (!health.agent_mode?.available) { startBtn.disabled = true; $("agentError").textContent = health.agent_mode?.reason || ""; } }).catch(() => {});
+  const saved = sessionStorage.getItem(SAVED);
+  if (saved) { reset(); runId = saved; api(`/${saved}`).then(run => { $("agentTaskShown").textContent = run.task; }).catch(() => {}); follow(); }
+});
