@@ -143,9 +143,23 @@ def test_a_later_event_is_not_called_the_first(runner, site):
 
 
 def test_an_answer_kept_after_a_second_look_says_what_was_earlier(runner, site):
-    tasks, _ = runner(plan(), call("browser_navigate", url=f"{site}/list"), done("AI Builders Day starts first."), done("AI Builders Day starts first."))
+    tasks, _ = runner(plan(), call("browser_navigate", url=f"{site}/list"), *[done("AI Builders Day starts first.")] * 3)
     view = wait(tasks, go(tasks, site, "Which AI event starts first?"))
     assert view["completed"] and "Robot Night (2027-02-02)" in view["warnings"][0]
+
+
+def test_a_link_mistake_does_not_use_up_the_look_for_earlier_events(runner, site):
+    tasks, model = runner(plan(), call("browser_navigate", url=f"{site}/list"), done("Robot Night is first: https://made.up/robots"),
+                          done("AI Builders Day starts first."), done("Robot Night starts first."))
+    view = wait(tasks, go(tasks, site, "Which event starts first?"))
+    assert view["answer"] == "Robot Night starts first." and view["completed"] and not view["warnings"]
+    assert "Your answer was:\nRobot Night is first" in model.requests[3][-1]["content"]
+
+
+def test_a_miscopied_event_link_is_put_right():
+    real = "https://allevents.in/bengaluru/crack-with-us/3700031075930019"
+    assert task_graph._mend_links("See [it](https://allevents.in/bangalore/crack/3700031075930019).", [real]) == f"See [it]({real})."
+    assert task_graph._mend_links("https://made.up/crack", [real]) == "https://made.up/crack"
 
 
 def test_an_event_over_the_budget_is_not_recommended(runner, site):

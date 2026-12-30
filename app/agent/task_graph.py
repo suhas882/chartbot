@@ -61,7 +61,7 @@ class TaskState(TypedDict, total=False):
     steps_used: int
     failures: int  # in a row
     replans: int
-    corrected: bool
+    corrected: int  # how often the final answer was sent back
     draft: str
     completed: bool
     answer: str
@@ -225,6 +225,18 @@ def _numbers(text: str) -> List[int]:
 
 def _links(text: str) -> List[str]:
     return [u.rstrip(".,;:*_") for u in re.findall(r"(?:https?://|(?<![\w/:.])/(?:seats|payment)\?)[^\s\"'<>)\]|`]+", text)]
+
+
+def _mend_links(answer: str, known: List[str]) -> str:
+    """Models often miscopy the start of a long link. The end of an event's address, with its number, is unique, so the real link can be put back."""
+    def key(url):
+        end = url.rstrip("/").rsplit("/", 1)[-1]
+        return end if re.search(r"\d{6}", end) else ""
+    real = {key(u): u for u in known if key(u)}
+    for link in _links(answer):
+        if link not in known and key(link) in real:
+            answer = answer.replace(link, real[key(link)])
+    return answer
 
 
 def _note(text: str) -> str:
@@ -561,7 +573,7 @@ def _problem(call: Dict[str, Any], before: Optional[Dict[str, Any]], after: Opti
 
 def review(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     """Check the final answer against what was really found and done. One correction is allowed."""
-    ctx, answer = runtime.context, state["draft"]
+    ctx, answer = runtime.context, _mend_links(state["draft"], state["links"])
     ctx.report("review", "Verifying the final answer")
     done = [a for a in state["approvals"] if a.get("worked")]
     prices = unsupported_prices(re.sub(r"\b(?:Rs\.?|INR)\s*(?=\d)", "₹", answer), [" ".join(map(str, state["known"])), state["task"], state.get("background", "")])
@@ -585,13 +597,17 @@ def review(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
         problems.append("it says something was booked, reserved or sent, but no approved action did that")
     earlier = earlier_than_named(state["events"], answer, today_in_india()) if wants_earliest(state["task"]) else []
     earlier_text = "; ".join(f"{e['name'][:80]} ({e['date']})" for e in earlier[:5])
-    if earlier and not state["corrected"]:  # they may not fit the topic, so this asks for a second look and does not decide
+    looks = int(state["corrected"])  # corrections so far. Earlier events are worth a second one, as another problem may have used the first
+    if earlier and looks < 2:  # they may not fit the topic, so this asks for a second look and does not decide
         problems.append(f"these start earlier on the same page as an event you named: {earlier_text}. Name the earliest one that fits the task, "
                         "or keep your answer if none of them fits")
-    if problems and not state["corrected"] and state["steps_used"] < MAX_STEPS + 2:
+    if problems and (not looks or earlier and looks < 2) and state["steps_used"] < MAX_STEPS + 2:
         note = f"Your final answer was not accepted: {'; '.join(problems)}. Correct it, or look the facts up, then call finish_task again."
+        if answer:
+            named = "; ".join(f"{e['name'][:60]} {e['url']}" for e in named_in(state["events"], answer)[:5])
+            note += f"\nKeep what was right in it. Your answer was:\n{answer[:700]}" + (f"\nCorrect links: {named}" if named else "")
         ctx.report("result", "The answer needs a correction", "; ".join(problems), False)
-        return {"corrected": True, "draft": "", "outcome": {"ok": False, "result": note}, "log": _logged(state, "Final answer", False, note)}
+        return {"corrected": looks + 1, "draft": "", "outcome": {"ok": False, "result": note}, "log": _logged(state, "Final answer", False, note)}
     warnings = [p[0].upper() + p[1:] + "." for p in problems if answer]
     unpriced = [e["name"][:80] for e in state["events"] if budget and e["price"] is None and e["name"][:40].lower() in answer.lower()]
     if unpriced:
@@ -637,5 +653,5 @@ RECURSION_LIMIT = (MAX_STEPS + 4) * 7
 
 def first_state(task: str, background: str = "", events: Optional[List[Dict[str, Any]]] = None) -> TaskState:
     return {"task": task, "background": background, "events": events or [], "earlier_events": len(events or []), "log": [], "known": sorted(set(_numbers(_event_lines(events or [], 100)))),
-            "links": _links(_event_lines(events or [], 100)), "approvals": [], "steps_used": 0, "failures": 0, "replans": 0, "corrected": False,
+            "links": _links(_event_lines(events or [], 100)), "approvals": [], "steps_used": 0, "failures": 0, "replans": 0, "corrected": 0,
             "warnings": [], "completed": False, "page": None, "outcome": None, "call": None, "decision": ""}
