@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -23,9 +24,15 @@ logger = logging.getLogger(__name__)
 
 KEEP_FRAMES = 30
 APPROVAL_SECONDS = 300  # an unanswered request must not keep the agent busy for everyone else
+HANDOVER_SECONDS = 1800  # paying or signing in takes longer
 KEEP_RUNS = 20  # saved tasks, oldest removed first
 TASKS_PER_HOUR = int(os.getenv("AGENT_TASKS_PER_HOUR", "30"))
 ACTIVE = {"running", "waiting_approval"}
+BOOKING = re.compile(r"\b(?:book|buy|reserve|register|pay|payment|check\s?out|tickets?|seats?)\b", re.IGNORECASE)
+WAITING = {"approval": "Waiting for your approval", "control": "May the agent take control?", "yourself": "Your turn in the window",
+           "payment": "Your turn: pay in the window", "finish": "The window is yours"}
+IN_WINDOW = {"payment": "Your turn: pay here. The agent has stopped.", "yourself": "Your turn. Press “Done” in Chartbot when the agent can carry on.",
+             "finish": "Your turn: the agent has stopped."}  # what the window says while the user is using it
 
 
 class RunProblem(Exception):
@@ -40,6 +47,7 @@ class TaskRun:
         self.approval: Optional[Dict[str, Any]] = None
         self.frames: List[Dict[str, Any]] = []  # the newest pictures, only kept in memory
         self.picture_number, self.page_url = 0, ""
+        self.window = False  # works in a visible window, so there is no need for pictures
         self.message = ""  # why it ended, if not normally
         self.stop, self.answered = threading.Event(), threading.Event()
         self.choice: Optional[bool] = None
@@ -141,7 +149,7 @@ class TaskRunner:
                 "frames": [{k: v for k, v in f.items() if k != "picture"} for f in run.frames],
                 "found": [{k: e.get(k) for k in ("name", "date", "price", "currency", "url")} for e in spread(_new_events(values), 30)],
                 "plan": values.get("plan", []), "current": values.get("current", 1), "answer": values.get("answer", "") if finished else "",
-                "completed": bool(values.get("completed")) if finished else False, "warnings": values.get("warnings", []) if finished else [],
+                "completed": bool(values.get("completed")) if finished else False, "warnings": values.get("warnings", []) if finished else [], "window": run.window,
                 "summary": _summary(values),
             }
 
@@ -175,12 +183,23 @@ class TaskRunner:
     def _work(self, run: TaskRun, start: Any, own_url: str) -> None:
         browser = BrowserSession(own_url)
         status, message = "failed", ""
+        run.window = browser.window
+        def stopped() -> bool:
+            return run.stop.is_set() or browser.window_closed
         try:
+            if browser.window:
+                question = {"kind": "control", "title": run.task, "url": "", "details": "A new browser window opens on this computer. The agent moves, clicks and types "
+                            "in it by itself, chooses tickets and seats, and stops at the payment page for you. It cannot reach your own tabs or accounts. "
+                            "Press Stop or close the window to end it at any time."}
+                if not self._wait_for_user(run, question, browser) or not run.choice:
+                    status, message = "stopped", "You did not give the agent control, so nothing was opened."
+                    return
+                run.report("approval", "You gave the agent control", "It stops at the payment page", True)
             run.report("start", "Understanding task", run.task)
             mcp_tools = discover(own_url)
             if mcp_tools:
                 run.report("note", f"Found {len(mcp_tools)} MCP tools", ", ".join(t.tool.name.removeprefix("mcp_") for t in mcp_tools), True)
-            ctx = TaskContext(self.clients, browser, mcp_tools, run.report, run.show_picture, run.stop.is_set, time.monotonic() + MAX_SECONDS)
+            ctx = TaskContext(self.clients, browser, mcp_tools, run.report, run.show_picture, stopped, time.monotonic() + MAX_SECONDS)
             config = {**_config(run.id), "recursion_limit": RECURSION_LIMIT}
             request = start
             while True:
@@ -191,16 +210,19 @@ class TaskRunner:
                 if not pending:
                     break
                 waited = time.monotonic()
-                if not self._wait_for_user(run, pending[0].value):
+                if not self._wait_for_user(run, pending[0].value, browser):
                     status, message = "interrupted", "No answer was given in time. You can resume the task and answer then."
                     return
                 ctx.deadline += time.monotonic() - waited
                 ctx.check_stop()
                 request = Command(resume=run.choice)
+            if browser.window and browser.is_open and not browser.handed_over and BOOKING.search(run.task):
+                self._wait_for_user(run, {"kind": "finish", "title": "The agent got this far", "url": "", "details": f"{result.get('answer', '')[:600]}\n\n"
+                                          "The window stays open, so you can carry on in it yourself."}, browser)
             status = "completed"
             run.report("done", "Task completed" if result.get("completed") else "Finished, but not everything could be done", ok=bool(result.get("completed")))
         except TaskStopped:
-            status, message = "stopped", "You stopped this task. Nothing more was done."
+            status, message = "stopped", "You closed the window, so the task ended." if browser.window_closed else "You stopped this task. Nothing more was done."
             run.report("done", "Stopped", ok=False)
         except ModelUnavailable as e:
             logger.warning("Agent task stopped: %s", e)
@@ -219,16 +241,36 @@ class TaskRunner:
                 run.status = status
 
     @staticmethod
-    def _wait_for_user(run: TaskRun, question: Dict[str, Any]) -> bool:
+    def _wait_for_user(run: TaskRun, question: Dict[str, Any], browser: BrowserSession) -> bool:
+        kind = question.setdefault("kind", "approval") if isinstance(question, dict) else "approval"
+        if browser.window and kind in IN_WINDOW:
+            if not browser.is_open:  # carrying on after a restart
+                browser.navigate(question["url"])
+            browser.hand_over(IN_WINDOW[kind])
         with run.lock:
             run.answered.clear()
             run.choice = None
             run.approval = {"id": uuid4().hex, **question}
-            run.status, run.activity = "waiting_approval", "Waiting for your approval"
+            run.status, run.activity = "waiting_approval", WAITING[kind]
         if run.stop.is_set():
             return True
-        run.report("wait", "Waiting for your approval", question["title"])
-        return run.answered.wait(APPROVAL_SECONDS)
+        run.report("wait", WAITING[kind], question["title"])
+        end = time.monotonic() + (HANDOVER_SECONDS if kind in IN_WINDOW else APPROVAL_SECONDS)
+        in_window = browser.window and browser.is_open
+        while not run.answered.wait(0.05 if in_window else APPROVAL_SECONDS):
+            if time.monotonic() >= end:
+                return False
+            if in_window and not browser.idle(0.3):
+                with run.lock:
+                    if run.approval:  # the window was closed instead of answering
+                        run.approval, run.status = None, "running"
+                        run.choice = kind in ("payment", "finish")
+                        if not run.choice:
+                            run.stop.set()
+                break
+        if kind == "yourself":
+            browser.take_back()
+        return True
 
     def _forget_old(self) -> None:
         with self._saver.cursor(transaction=False) as cursor:

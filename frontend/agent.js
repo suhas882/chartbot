@@ -53,6 +53,12 @@ document.addEventListener("DOMContentLoaded", () => {
     $("agentCaptionBar").classList.remove("hidden"); $("agentPhotos").classList.toggle("hidden", photos);
     count();
   }
+  // The agent works in a real window on this computer, so this page only says what is going on.
+  function showWindow(run) {
+    $("agentShotEmpty").textContent = !running ? "The agent’s window is closed." : run.page_url ? "Watch the browser window that opened on this computer." : "A browser window opens on this computer once you allow it.";
+    $("agentShotEmpty").parentElement.classList.add("in-window");
+    $("agentUrl").textContent = run.page_url || "No page open";
+  }
   function count() {
     $("agentCount").textContent = `${at + 1} of ${frames.length}`; $("agentPrev").disabled = at <= 0; $("agentNext").disabled = at >= frames.length - 1;
   }
@@ -109,19 +115,26 @@ document.addEventListener("DOMContentLoaded", () => {
       item.className = done ? "done" : i + 1 === current && status !== "completed" ? "now" : ""; return item;
     }));
   }
+  // What each kind of question is called. "control", "yourself", "payment" and "finish" only come up when the agent works in a window.
+  const ASKS = {
+    approval: ["Allow this action?", "Approve", "Reject"], control: ["Let the agent take control of a browser window?", "Allow and start", "Don’t allow"],
+    yourself: ["Your turn: please do this yourself", "Done, carry on", "Skip this"], payment: ["Your turn: the payment page is open", "I’m finished, close the window", "I won’t pay, close it"],
+    finish: ["The window is yours", "I’m finished, close the window"],
+  };
   function showApproval(approval) {
     if ((approval?.id || "") === shownApproval) return;
     shownApproval = approval?.id || "";
     const box = $("agentApproval"); box.replaceChildren();
     if (!approval) return;
+    const [heading, yes, no] = ASKS[approval.kind] || ASKS.approval;
     const card = make("div", "approval-card"), buttons = make("div", "approval-actions"), status = make("p", "approval-status"); status.setAttribute("role", "status");
-    card.append(make("strong", "", "Allow this action?"), make("p", "approval-what", approval.title), make("p", "", approval.details));
+    card.append(make("strong", "", heading), make("p", "approval-what", approval.title), ...approval.details.split(/\n+/).filter(Boolean).map(text => make("p", "", text)));
     if (approval.url) card.append(make("p", "approval-url", `On ${approval.url}`));
-    for (const [label, approve] of [["Approve", true], ["Reject", false]]) {
+    for (const [label, approve] of [[yes, true], [no, false]].filter(([text]) => text)) {
       const button = make("button", approve ? "approve" : "reject", label); button.type = "button";
       button.addEventListener("click", async () => {
         buttons.querySelectorAll("button").forEach(b => { b.disabled = true; });
-        try { await api(`/${runId}/approval`, { approval_id: approval.id, approve }); status.textContent = approve ? "Approved." : "Rejected."; follow(); }
+        try { await api(`/${runId}/approval`, { approval_id: approval.id, approve }); status.textContent = approval.kind && approval.kind !== "approval" ? "" : approve ? "Approved." : "Rejected."; follow(); }
         catch (error) { status.textContent = error.message; if (!error.status) buttons.querySelectorAll("button").forEach(b => { b.disabled = false; }); }
       });
       buttons.append(button);
@@ -149,7 +162,7 @@ document.addEventListener("DOMContentLoaded", () => {
     run.events.forEach(addEvent); seen += run.events.length;
     $("agentStatus").textContent = LABELS[run.status]; $("agentStatus").dataset.status = run.status; $("agentActivity").textContent = run.activity;
     showPlan(run.plan, run.current, run.status); showApproval(run.approval);
-    running = run.status === "running" || run.status === "waiting_approval"; addFrames(run.frames); showFound(run);
+    running = run.status === "running" || run.status === "waiting_approval"; if (run.window) showWindow(run); else addFrames(run.frames); showFound(run);
     if (!running) $("agentLast").textContent = "";
   }
   async function follow() {
@@ -184,7 +197,7 @@ document.addEventListener("DOMContentLoaded", () => {
   stopBtn.addEventListener("click", async () => { stopBtn.disabled = true; $("agentActivity").textContent = "Stopping…"; try { await api(`/${runId}/stop`, {}); } catch (error) { $("agentError").textContent = error.message; stopBtn.disabled = false; } });
   document.querySelectorAll("[data-task]").forEach(button => button.addEventListener("click", () => { input.value = button.dataset.task; input.focus(); }));
 
-  fetch("/api/health").then(r => r.json()).then(health => { photos = health.agent_mode?.photos !== false; if (!health.agent_mode?.available) { startBtn.disabled = true; $("agentError").textContent = health.agent_mode?.reason || ""; } }).catch(() => {});
+  fetch("/api/health").then(r => r.json()).then(health => { photos = health.agent_mode?.photos !== false; if (health.agent_mode?.window) $("agentIntro").querySelector(".welcome-copy").textContent = "It asks for control, opens a browser window on this computer and does the steps while you watch. At the payment page it stops, and you take over."; if (!health.agent_mode?.available) { startBtn.disabled = true; $("agentError").textContent = health.agent_mode?.reason || ""; } }).catch(() => {});
   const saved = sessionStorage.getItem(SAVED);
   if (saved) { reset(); runId = saved; api(`/${saved}`).then(run => { $("agentTaskShown").textContent = run.task; }).catch(() => {}); follow(); }
 });

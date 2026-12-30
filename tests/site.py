@@ -24,6 +24,7 @@ PAGES = {
     "/tabs": """<title>Tabs</title><a href="/list" target="_blank">Open in a new tab</a>""",
     "/pick": """<title>Pick</title><button aria-pressed="false" onclick="this.setAttribute('aria-pressed', this.getAttribute('aria-pressed') !== 'true')">Seat A1</button>""",
     "/locked": """<title>Locked</title><input readonly aria-label="Search all events">""",
+    "/account": """<title>Account</title><button onclick="document.getElementById('w').textContent='Welcome back'">Sign in</button><p id="w">Please sign in</p>""",
     "/captcha": "<title>Just a moment...</title><p>Verify you are human</p>",
 }
 

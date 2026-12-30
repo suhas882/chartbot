@@ -56,6 +56,25 @@ def check_click(element: Dict[str, Any], own_site: bool) -> Decision:
     return Decision(ALLOW)
 
 
+# In a window the user gave the agent control of, these steps need no further question, because the user takes over at the payment.
+TOWARDS_PAYMENT = re.compile(
+    r"(?:book|buy|get|select|choose|find|reserve)(?: (?:now|tickets?|seats?|your|my|a|the)){0,3}|add to (?:cart|basket|bag)|"
+    r"(?:(?:proceed|continue|go) )?(?:to )?(?:check\s?out|payment)", re.IGNORECASE)
+PAY_BUTTON = re.compile(r"\s*(?:pay\b(?!\s?(?:ment|pal))|place (?:your |my )?order|complete (?:your |my )?(?:purchase|payment|order|booking)|make payment|confirm (?:and|&) pay)", re.IGNORECASE)
+CARD_FIELD = re.compile(r"card.?(?:number|no\b)|\bcvv\b|\bcvc\b|cc-(?:number|csc)|\bupi id\b", re.IGNORECASE)
+
+
+def leads_to_payment(element: Dict[str, Any]) -> bool:
+    """A step before the payment that sends no form."""
+    return not element.get("submits") and bool(TOWARDS_PAYMENT.fullmatch((element.get("name") or "").strip()))
+
+
+def at_payment(page: Dict[str, Any]) -> bool:
+    """Whether the next thing to do on this page is paying."""
+    return any(e.get("role") != "link" and (PAY_BUTTON.match(e.get("name") or "") or e.get("role") == "textbox" and CARD_FIELD.search(_described(e)))
+               for e in page["elements"])
+
+
 HUMAN_CHECK = re.compile(
     r"verify (?:that )?you(?:'|’)?(?: a)?re (?:a )?human|are you a robot|not a robot|unusual traffic|checking your browser|"
     r"security check|just a moment|press (?:and|&) hold|enable javascript and cookies to continue|access denied|attention required",

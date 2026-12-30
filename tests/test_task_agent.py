@@ -223,7 +223,7 @@ def test_the_graph_visits_every_stage_and_loops(runner, site):
     wait(tasks, run)
     history = list(tasks.graph.get_state_history(task_runs._config(run.id)))[::-1]
     visited = [node for state in history for node in state.next if node != "__start__"]
-    assert visited == ["planner", "observe", "reason", "approve", "act", "verify", "planner", "observe", "reason", "review"]
+    assert visited == ["planner", "observe", "handover", "reason", "approve", "act", "verify", "planner", "observe", "handover", "reason", "review"]
 
 
 def test_tools_are_offered_only_when_they_can_work(runner, site):

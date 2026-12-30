@@ -28,7 +28,7 @@ graph TD
 
 ```mermaid
 graph LR
-    S([Task]) --> planner --> observe --> reason
+    S([Task]) --> planner --> observe --> handover --> reason
     reason -->|tool chosen| approve --> act --> verify --> planner
     reason -->|finished| review
     review -->|needs correction| planner
@@ -38,6 +38,7 @@ graph LR
 | Node | What it does |
 | :--- | :--- |
 | `planner` | Turns the task into 2 to 7 steps. It makes a new plan after three failures in a row, at most twice |
+| `handover` | Only in a window: ends the work at a payment page and leaves it to the user |
 | `observe` | Reads the page: visible text, usable elements by role and name, and a screenshot. Collects events that the page publishes as schema.org data |
 | `reason` | The model picks one tool, from those that can work right now. A tool that fails twice in a row is withheld for a while |
 | `approve` | Pauses with LangGraph's `interrupt()` when the action needs your permission |
@@ -88,6 +89,23 @@ approved it, nothing is pressed. Failed page loads are tried twice.
 **What you see.** The button or field the agent is about to use is outlined in the picture, with a caption. Each step shows its reason and
 its result in one sentence, and the events found so far are listed under the picture. The arrows go back through the last 30 pictures.
 
+## In a window on your computer
+
+`start_agent_window.bat` starts Chartbot with `AGENT_WINDOW=on`. Instead of showing pictures, the agent then works in a real Chrome or
+Edge window:
+
+1. **It asks first.** Nothing opens until you press **Allow and start**.
+2. **It does the steps.** A pointer shows where it clicks and what it types. Buttons that lead towards the payment, such as "Get tickets"
+   or "Continue to payment", need no further question. Sending a form, registering, confirming or sending a message still does.
+3. **You pay.** At a payment button or card field the agent stops. From then on it neither reads the page nor takes pictures of it.
+
+If a website needs you to sign in, you do that part in the window and the agent carries on. Pressing **Stop** or closing the window ends
+the task. The window has an empty profile, so your own tabs and accounts stay out of reach. If a task about tickets ends before the
+payment, the window stays open for you.
+
+Payment pages are recognised by English button names and card fields. Fields inside another website's frame cannot be seen, so there the
+agent may stop earlier. A public server never opens a window, even with this setting.
+
 ## Approval
 
 Fixed rules in `app/browser/safety.py` decide, not the model:
@@ -125,6 +143,8 @@ $env:GROQ_API_KEY = Read-Host "Groq key"
 ```powershell
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+To watch the agent in a real window, double-click `start_agent_window.bat` instead. It asks for the key and opens the page.
 
 Open http://127.0.0.1:8000/agent. A local model works too, with `AGENT_PROVIDER=ollama` and `LLM_MODEL` set to one that supports tools,
 but small models are slow and often choose badly.

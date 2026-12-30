@@ -26,6 +26,7 @@ MIN_FREE_MB = int(os.getenv("AGENT_MIN_FREE_MB", "0"))  # 0 means 240 for light 
 RESTART_BELOW_MB = 130  # the browser grows with every page, so below this it is restarted before the next one
 KEEP_FREE_MB = 90  # below this, a page's remaining files are not loaded
 SMALL_SERVER_MB = 1000
+WINDOW_NEEDS = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "WINDIR")
 PASSED_ON = ("PATH", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "LOCALAPPDATA", "LANG", "PLAYWRIGHT_BROWSERS_PATH")
 
 
@@ -116,6 +117,34 @@ OBSERVE_JS = r"""([limit, turn]) => {
 }"""
 
 
+# Shows where the agent is and what it is about to do. It lies above the page, cannot be clicked, and its text is not part of the page's text.
+POINTER_JS = """([x, y, label, turn]) => {
+  let host = document.querySelector("[data-agent-pointer]");
+  if (!host) {
+    host = document.createElement("div"); host.dataset.agentPointer = ""; host.setAttribute("aria-hidden", "true");
+    host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647";
+    const root = host.attachShadow({mode: "closed"}), part = (css) => { const el = document.createElement("div"); el.style.cssText = css; root.append(el); return el; };
+    host.dot = part("position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;background:rgba(212,80,47,.35);border:3px solid #d4502f;box-sizing:border-box;transition:left .5s ease,top .5s ease");
+    host.tag = part("position:absolute;max-width:320px;padding:6px 10px;border-radius:8px;background:#233a33;color:#fff;font:600 13px/1.35 system-ui,sans-serif;transition:left .5s ease,top .5s ease");
+    host.bar = part("position:absolute;left:50%;bottom:18px;transform:translateX(-50%);max-width:80%;padding:10px 18px;border-radius:10px;color:#fff;font:600 15px/1.4 system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.3)");
+    document.documentElement.append(host);
+  }
+  const {dot, tag, bar} = host;
+  for (const el of [dot, tag]) el.style.display = turn ? "none" : "block";
+  tag.style.visibility = label ? "visible" : "hidden"; tag.textContent = label;
+  void dot.offsetWidth; // so that a new pointer also glides
+  dot.style.left = x + "px"; dot.style.top = y + "px";
+  tag.style.left = Math.max(6, Math.min(x + 20, innerWidth - 330)) + "px"; tag.style.top = (y > innerHeight - 90 ? y - 50 : y + 20) + "px";
+  bar.style.background = turn ? "#b4441f" : "#233a33"; bar.textContent = turn || "Chartbot’s agent is in control";
+}"""
+
+
+def window_mode() -> bool:
+    """Work in a visible browser window on this computer? Never on a public server, where nobody could see it."""
+    public = os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL")
+    return os.getenv("AGENT_WINDOW", "off").strip().lower() in ("on", "1", "true") and not public
+
+
 def light_pages() -> bool:
     """Load other websites without their scripts and images? That cuts the browser's memory from about 500 MB to 120 MB on heavy sites."""
     choice = os.getenv("BROWSER_LIGHT", "auto").strip().lower()
@@ -149,7 +178,10 @@ def _short_of(megabytes: int) -> bool:
 
 
 class BrowserSession:
-    def __init__(self, own_url: str = "", allowed_sites: Optional[List[str]] = None):
+    def __init__(self, own_url: str = "", allowed_sites: Optional[List[str]] = None, window: Optional[bool] = None):
+        self.window = window_mode() if window is None else window
+        self.handed_over = False  # the user is using the window
+        self._pointer = (VIEWPORT["width"] // 2, VIEWPORT["height"] // 2)
         self.own_url = own_url.rstrip("/")
         self._allowed_sites = allowed_sites_from_env() if allowed_sites is None else allowed_sites
         self._worker = ThreadPoolExecutor(1, thread_name_prefix="agent-browser")
@@ -198,6 +230,24 @@ class BrowserSession:
     def is_open(self) -> bool:
         return self._page is not None
 
+    @property
+    def window_closed(self) -> bool:
+        """The user closed the window while the agent was working in it."""
+        context = self._context
+        return self.window and not self.handed_over and self._page is not None and context is not None and not context.pages
+
+    def idle(self, seconds: float) -> bool:
+        """Keep the window alive while the user looks at it or uses it. False once it has been closed."""
+        return self._run(self._idle, seconds)
+
+    def hand_over(self, message: str) -> None:
+        """Let the user use the window freely. From here on, nothing in it is read or limited."""
+        self.handed_over = True
+        self._run(self._show_turn, message)
+
+    def take_back(self) -> None:
+        self.handed_over = False
+
     def is_own(self, url: str) -> bool:
         return bool(self.own_url) and _origin(url) == _origin(self.own_url)
 
@@ -222,7 +272,7 @@ class BrowserSession:
             raise BrowserError(f"The browser is closed ({e}).") from None
 
     def _start(self) -> None:
-        self._light = light_pages()
+        self._light = light_pages() and not self.window
         needed = MIN_FREE_MB or (240 if self._light else 300)
         for _ in range(20):  # memory of a browser that was just closed takes a moment to come back
             if not _short_of(needed):
@@ -236,14 +286,15 @@ class BrowserSession:
         self._proxy = SafeProxy((own.hostname, own.port or 80) if local else None)
         self._proxy.start()
         self._playwright = sync_playwright().start()
-        self._browser = self._playwright.chromium.launch(
+        self._browser = self._open_window() if self.window else self._playwright.chromium.launch(
             headless=True,
             proxy={"server": f"http://127.0.0.1:{self._proxy.port}", "bypass": "<-loopback>"},
             env={k: v for k, v in os.environ.items() if k.upper() in PASSED_ON},  # API keys stay out of the browser
             args=["--disable-dev-shm-usage", "--disable-gpu", "--disable-extensions", "--renderer-process-limit=1",
                   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
         )
-        self._context = self._browser.new_context(viewport=VIEWPORT, accept_downloads=False, locale="en-IN",
+        size = {"no_viewport": True} if self.window else {"viewport": VIEWPORT}
+        self._context = self._browser.new_context(**size, accept_downloads=False, locale="en-IN",
                                                   timezone_id="Asia/Kolkata", service_workers="block", storage_state=self._kept)
         self._context.set_default_timeout(ACTION_MS)
         self._context.set_default_navigation_timeout(NAVIGATION_MS)
@@ -251,16 +302,74 @@ class BrowserSession:
         self._context.on("page", self._use_page)
         self._context.new_page()
 
+    def _open_window(self):
+        """The Chrome or Edge of this computer, with an empty profile: the user's own tabs and accounts stay out of reach."""
+        from playwright.sync_api import Error as PlaywrightError
+        problem = None
+        for channel in ("chrome", "msedge", None):
+            try:
+                return self._playwright.chromium.launch(
+                    headless=False, channel=channel, proxy={"server": f"http://127.0.0.1:{self._proxy.port}", "bypass": "<-loopback>"},
+                    env={k: v for k, v in os.environ.items() if k.upper() in PASSED_ON + WINDOW_NEEDS},
+                    args=["--window-size=1200,860", "--disable-extensions", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"])
+            except PlaywrightError as e:
+                problem = e
+        raise BrowserError(f"No browser window could be opened: {_short(problem)}")
+
+    def _idle(self, seconds: float) -> bool:
+        from playwright.sync_api import Error as PlaywrightError
+        pages = self._context.pages if self._context else []
+        if not pages:
+            return False
+        try:
+            pages[-1].wait_for_timeout(seconds * 1000)
+        except PlaywrightError:
+            pass  # that page was closed meanwhile; the next call sees whether another one is left
+        return True
+
+    def _show(self, label: str = "", turn: str = "") -> None:
+        from playwright.sync_api import Error as PlaywrightError
+        try:
+            self._page.evaluate(POINTER_JS, [*self._pointer, label, turn])
+        except PlaywrightError:
+            pass  # only decoration
+
+    def _show_turn(self, message: str) -> None:
+        self._open_page().bring_to_front()
+        self._show(turn=message)
+
+    def _lead(self, element, label: str) -> None:
+        """Move the visible pointer to an element before using it."""
+        if not self.window:
+            return
+        element.scroll_into_view_if_needed()
+        box = element.bounding_box()
+        if box:
+            target = (round(box["x"] + box["width"] / 2), round(box["y"] + box["height"] / 2))
+            self._show()  # on a new page it starts where it was
+            self._pointer = target
+            self._show(label)
+            self._page.wait_for_timeout(900)
+
+    def _page_closed(self, page) -> None:
+        """A pop-up closed itself, so carry on in the window that is left."""
+        if page is self._page and self._context and self._context.pages:
+            self._page = self._context.pages[-1]
+
     def _use_page(self, page) -> None:
         """Links may open a new tab. Follow it. The old one may still be finishing the click, so it is closed a little later."""
         if self._page:
             self._old_pages.append(self._page)
         self._page = page
-        page.on("dialog", lambda dialog: dialog.dismiss())
+        page.on("dialog", lambda dialog: None if self.handed_over else dialog.dismiss())
+        if self.window:
+            page.on("close", self._page_closed)
 
     def _filter(self, route) -> None:
         request = route.request
-        if request.resource_type in ("media", "font") or self._light and request.resource_type in ("script", "image") and not self.is_own(request.url):
+        if self.handed_over:
+            return route.continue_()
+        if request.resource_type in ("media", "font") and not self.window or self._light and request.resource_type in ("script", "image") and not self.is_own(request.url):
             return route.abort()
         if not request.is_navigation_request() and _short_of(KEEP_FREE_MB):
             return route.abort()  # an incomplete page is better than a server that runs out of memory
@@ -334,6 +443,8 @@ class BrowserSession:
                 pass
         while self._old_pages:  # to save memory
             self._old_pages.pop().close()
+        if self.window:
+            self._show()
 
     def _observe(self) -> Dict[str, Any]:
         page = self._open_page()
@@ -350,6 +461,7 @@ class BrowserSession:
     def _screenshot(self) -> bytes:
         page = self._open_page()
         hide = "img{opacity:0!important}" if self._light and not self.is_own(page.url) else ""  # their images were not loaded
+        hide += "[data-agent-pointer]{display:none!important}"
         return page.screenshot(type="jpeg", quality=55, animations="disabled", caret="hide", style=hide)
 
     def _point(self, ref: int) -> tuple:
@@ -395,15 +507,25 @@ class BrowserSession:
                                "Use request_human_approval if this is really needed.")
 
     def _click(self, ref: int, approved: bool) -> None:
-        self._acting(approved, self._locate(ref).click)
+        element = self._locate(ref)
+        self._lead(element, f"Clicking “{self._seen[int(ref)]['name'][:60]}”")
+        self._acting(approved, element.click)
 
     def _type(self, ref: int, text: str, submit: bool, approved: bool) -> None:
         field, known = self._locate(ref), self._seen[int(ref)]
         if not known["options"] and not field.is_editable():
-            raise BrowserError(f"“{known['name']}” cannot be typed in on this website. Open the address of a fitting list page directly instead.")
+            raise BrowserError(f"“{known['name']}” cannot be typed in on this website. "
+                               + ("Click it first, since that may open the real search field." if self.window else "Open the address of a fitting list page directly instead."))
+
+        self._lead(field, f"Typing “{text[:60]}”")
 
         def act():
-            if known["options"]:
+            if self.window and not known["options"] and len(text) <= 80:  # letter by letter, so that it can be followed
+                field.fill("")
+                field.press_sequentially(text, delay=60)
+                if submit:
+                    field.press("Enter")
+            elif known["options"]:
                 field.select_option(label=text)
             else:
                 field.fill(text)
@@ -412,8 +534,8 @@ class BrowserSession:
         self._acting(approved, act)
 
     def _scroll(self, down: bool) -> None:
-        self._open_page().evaluate("(d) => window.scrollBy(0, d * innerHeight * 0.85)", 1 if down else -1)
-        self._page.wait_for_timeout(400)
+        self._open_page().evaluate("([d, behavior]) => window.scrollBy({top: d * innerHeight * 0.85, behavior})", [1 if down else -1, "smooth" if self.window else "auto"])
+        self._page.wait_for_timeout(900 if self.window else 400)
 
     def _close(self) -> None:
         for close in (self._browser and self._browser.close, self._playwright and self._playwright.stop, self._proxy and self._proxy.stop):

@@ -19,7 +19,7 @@ from app.core.llm import LocalLLMClient
 from app.agent.permissions import gatekeeper
 from app.agent.router import AgentRouter
 from app.agent.event_agent import EventAgent
-from app.browser.session import light_pages
+from app.browser.session import light_pages, window_mode
 from app.agent.task_runs import RunProblem, TaskRun, TaskRunner
 from app.mcp_server import MCP_PATH, McpEndpoint
 from app.core.cloud_llm import ToolCallingClient
@@ -151,7 +151,7 @@ def get_health() -> Dict[str, Any]:
             "recent_errors": agent.last_errors,
             "cloud": bool(agent.client and agent.client.is_cloud)
         },
-        "agent_mode": {"available": not task_runner.available, "reason": task_runner.available, "photos": not light_pages()},
+        "agent_mode": {"available": not task_runner.available, "reason": task_runner.available, "photos": not light_pages(), "window": window_mode()},
         "llm_engine": {
             "target_model": DEFAULT_LLM_MODEL,
             "ollama_available": ollama_info["available"],

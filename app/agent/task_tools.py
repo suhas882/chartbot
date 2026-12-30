@@ -10,7 +10,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, BeforeValidator, Field
 
 from app.agent import found_events
-from app.browser.safety import ALLOW, ASK, REFUSE, Decision, check_click, check_typing
+from app.browser.safety import ALLOW, ASK, REFUSE, Decision, check_click, check_typing, leads_to_payment
 from app.browser.session import BrowserError
 from app.core.event_db import today_in_india
 
@@ -174,6 +174,8 @@ class Toolbox:
             return Decision(ASK, "This tool can change something.")
         element = self.element(args)
         if element and name == "browser_click":
+            if self._ctx.browser.window and leads_to_payment(element):
+                return Decision(ALLOW)
             return check_click(element, self._ctx.browser.is_own(self._state["page"]["url"]))
         if element and name == "browser_type":
             return check_typing(element, str(args.get("submit", "")).lower() == "true")
