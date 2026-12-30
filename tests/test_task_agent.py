@@ -113,10 +113,10 @@ def test_a_busy_first_page_does_not_crowd_out_later_ones():
         return [{"name": f"{source} {i}", "date": f"2027-02-{day + i % 5:02}", "city": "", "venue": "", "price": None, "currency": "INR", "url": "", "source": source} for i in range(count)]
     events = found_events.merge(found_events.merge([], page("home", 60, 10)), page("tech", 6, 3))
     shown = found_events.spread(events, 16)
-    assert len(events) == 31 and sum(e["source"] == "tech" for e in shown) == 6 and len(shown) == 16 and shown[0]["source"] == "tech"
-    assert len({e["id"] for e in events}) == 31
+    assert len(events) == 46 and sum(e["source"] == "tech" for e in shown) == 6 and len(shown) == 16 and shown[0]["source"] == "tech"
+    assert len({e["id"] for e in events}) == 46
     again = found_events.merge(found_events.merge([], page("home", 60, 10), "https://x.example"), page("home", 60, 10), "https://x.example")
-    assert len(again) == 25  # reading the same page twice adds nothing
+    assert len(again) == 40  # reading the same page twice adds nothing
     first = found_events.compare(events, 1, None, "2027-02-04")["earliest_on_each_website"]
     assert list(first) == ["tech", "home"] and first["tech"]["date"] == "2027-02-04"
 
@@ -125,6 +125,27 @@ def test_the_budget_in_a_task():
     for text, amount in {"options within ₹5,000, and plan": 5000, "under Rs. 2000 please": 2000, "a budget of 3k": 3000, "within 5 km": None,
                          "find AI events": None, "in under 3 days": None}.items():
         assert found_events.budget_in(text) == amount, text
+
+
+def test_which_tasks_ask_for_the_earliest_event():
+    for text, asked in {"tell me which one starts first": True, "the next concert in Goa": True, "soonest AI event": True, "which is earliest?": True,
+                        "first open AllEvents and list events": False, "find AI events within ₹500": False}.items():
+        assert found_events.wants_earliest(text) == asked, text
+
+
+def test_a_later_event_is_not_called_the_first(runner, site):
+    task = "Which event starts first?"
+    tasks, model = runner(plan(), call("browser_navigate", url=f"{site}/list"), done("AI Builders Day starts first."), done("Robot Night starts first."))
+    view = wait(tasks, go(tasks, site, task))
+    assert view["answer"] == "Robot Night starts first." and view["completed"] and not view["warnings"]
+    asked = model.requests[2][-1]["content"].split("EARLIEST UPCOMING")[1]
+    assert asked.index("Robot Night") < asked.index("AI Builders Day") and "Old Fair" not in asked.split("LAST RESULT")[0]
+
+
+def test_an_answer_kept_after_a_second_look_says_what_was_earlier(runner, site):
+    tasks, _ = runner(plan(), call("browser_navigate", url=f"{site}/list"), done("AI Builders Day starts first."), done("AI Builders Day starts first."))
+    view = wait(tasks, go(tasks, site, "Which AI event starts first?"))
+    assert view["completed"] and "Robot Night (2027-02-02)" in view["warnings"][0]
 
 
 def test_an_event_over_the_budget_is_not_recommended(runner, site):

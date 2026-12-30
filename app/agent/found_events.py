@@ -7,7 +7,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
 
 MAX_EVENTS = 150
-MAX_PER_PAGE = 25  # a busy homepage must not crowd out the pages that follow
+MAX_PER_PAGE = 40  # a busy homepage must not crowd out the pages that follow
 DEMO_SOURCE = "Chartbot demo catalogue"
 
 
@@ -142,6 +142,38 @@ def budget_in(task: str) -> Optional[float]:
     """The budget named in a task, such as "within ₹5,000"."""
     found = BUDGET.search(task)
     return float(found[1].replace(",", "")) * (1000 if found[2] else 1) if found else None
+
+
+WANTS_EARLIEST = re.compile(r"\b(?:earliest|soonest)\b|\b(?:start|begin|happen|come|take|is|are)\w*\s+(?:place\s+)?(?:first|sooner|earlier|next)\b"
+                            r"|\b(?:first|next)\s+(?:\w+\s+)?(?:event|concert|show|conference|meetup|workshop|festival)\b", re.I)
+
+
+def wants_earliest(task: str) -> bool:
+    """Whether the task asks what comes first, such as "which one starts first"."""
+    return bool(WANTS_EARLIEST.search(task))
+
+
+def by_date(events: List[Dict[str, Any]], today: str) -> List[List[Dict[str, Any]]]:
+    """Upcoming events of each page, earliest first. The newest page comes first."""
+    pages: Dict[int, List[Dict[str, Any]]] = {}
+    for e in events:
+        if e["date"] >= today:
+            pages.setdefault(e.get("batch", 0), []).append(e)
+    return [sorted(pages[b], key=lambda e: e["date"]) for b in sorted(pages, reverse=True)]
+
+
+def named_in(events: List[Dict[str, Any]], answer: str) -> List[Dict[str, Any]]:
+    return [e for e in events if e["name"][:40].lower() in answer.lower()]
+
+
+def earlier_than_named(events: List[Dict[str, Any]], answer: str, today: str) -> List[Dict[str, Any]]:
+    """Events that start before the earliest one the answer names from the same page, and that it leaves out."""
+    missed = []
+    for page in by_date(events, today):
+        named = named_in(page, answer)
+        if named:
+            missed += [e for e in page if e["date"] < named[0]["date"]]
+    return missed
 
 
 def over_budget(events: List[Dict[str, Any]], budget: Optional[float]) -> List[Dict[str, Any]]:

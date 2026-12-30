@@ -14,6 +14,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, TypedDict
+from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -21,9 +22,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
-from app.agent.found_events import budget_in, from_structured_data, merge, over_budget, spread
+from app.agent.found_events import budget_in, by_date, earlier_than_named, from_structured_data, merge, named_in, over_budget, spread, wants_earliest
 from app.agent.graph import CLAIMS_DONE, TeamChatModel, today_label, unsupported_prices
 from app.agent.task_tools import LABELS, PAGE_ACTIONS, Toolbox, make_plan
+from app.core.event_db import today_in_india
 from app.browser.safety import ASK, REFUSE
 from app.browser.session import BrowserError, BrowserSession, looks_different
 from app.core.cloud_llm import ModelUnavailable
@@ -203,6 +205,10 @@ def _briefing(state: TaskState) -> str:
     parts += [f"PLAN:\n{plan}", f"DONE SO FAR:\n{done or '- nothing yet'}"]
     if state.get("events"):
         parts.append(f"EVENTS COLLECTED:\n{_event_lines(state['events'], budget=budget_in(state['task']))}")
+        if wants_earliest(state["task"]):
+            pages = [f"{p[0]['source']} {urlsplit(p[0].get('page') or '').path}\n" + "\n".join(f"  {e['date']}  {e['id']}: {e['name'][:80]}" for e in p[:8])
+                     for p in by_date(state["events"], today_in_india())[:4]]
+            parts.append("EARLIEST UPCOMING EVENTS ON EACH PAGE, sorted by date. Take the first one on each that fits the topic of the task:\n" + "\n".join(pages))
     if state.get("outcome"):
         parts.append(f"LAST RESULT:\n{state['outcome']['result'][:1500]}")
     if state.get("page"):
@@ -572,11 +578,16 @@ def review(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     if links:
         problems.append(f"these links were never seen: {', '.join(links[:4])}")
     budget = budget_in(state["task"])
-    dear = [e for e in over_budget(state["events"], budget) if e["name"][:40].lower() in answer.lower()]
+    dear = named_in(over_budget(state["events"], budget), answer)
     if dear and not OVER_BUDGET.search(answer):
         problems.append("; ".join(f"{e['name'][:80]} costs ₹{e['price']:,.0f}, which is over the budget of ₹{budget:,.0f}" for e in dear[:3]))
     if not done and CLAIMS_DONE.search(answer):
         problems.append("it says something was booked, reserved or sent, but no approved action did that")
+    earlier = earlier_than_named(state["events"], answer, today_in_india()) if wants_earliest(state["task"]) else []
+    earlier_text = "; ".join(f"{e['name'][:80]} ({e['date']})" for e in earlier[:5])
+    if earlier and not state["corrected"]:  # they may not fit the topic, so this asks for a second look and does not decide
+        problems.append(f"these start earlier on the same page as an event you named: {earlier_text}. Name the earliest one that fits the task, "
+                        "or keep your answer if none of them fits")
     if problems and not state["corrected"] and state["steps_used"] < MAX_STEPS + 2:
         note = f"Your final answer was not accepted: {'; '.join(problems)}. Correct it, or look the facts up, then call finish_task again."
         ctx.report("result", "The answer needs a correction", "; ".join(problems), False)
@@ -585,6 +596,8 @@ def review(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     unpriced = [e["name"][:80] for e in state["events"] if budget and e["price"] is None and e["name"][:40].lower() in answer.lower()]
     if unpriced:
         warnings.append(f"No price is published for {'; '.join(unpriced[:5])}, so it is not known whether the budget of ₹{budget:,.0f} is enough.")
+    if earlier:
+        warnings.append(f"These start earlier and were on the same page, but were not named as a match: {earlier_text}.")
     for link in links:
         answer = re.sub(r"\[([^\]]*)\]\(" + re.escape(link) + r"[^)]*\)", r"\1", answer).replace(link, "(link removed)")
     if not answer:
