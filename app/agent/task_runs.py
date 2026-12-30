@@ -12,6 +12,7 @@ from uuid import uuid4
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
+from app.agent.found_events import spread
 from app.agent.task_graph import MAX_SECONDS, RECURSION_LIMIT, TaskContext, TaskStopped, build_task_graph, first_state
 from app.browser.session import BrowserError, BrowserSession
 from app.core.cloud_llm import ModelUnavailable
@@ -20,6 +21,7 @@ from app.mcp_client import discover
 
 logger = logging.getLogger(__name__)
 
+KEEP_FRAMES = 30
 APPROVAL_SECONDS = 300  # an unanswered request must not keep the agent busy for everyone else
 KEEP_RUNS = 20  # saved tasks, oldest removed first
 TASKS_PER_HOUR = int(os.getenv("AGENT_TASKS_PER_HOUR", "30"))
@@ -36,23 +38,35 @@ class TaskRun:
         self.status, self.activity = "running", "Understanding task"
         self.events: List[Dict[str, Any]] = []
         self.approval: Optional[Dict[str, Any]] = None
-        self.picture: Optional[bytes] = None
+        self.frames: List[Dict[str, Any]] = []  # the newest pictures, only kept in memory
         self.picture_number, self.page_url = 0, ""
         self.message = ""  # why it ended, if not normally
         self.stop, self.answered = threading.Event(), threading.Event()
         self.choice: Optional[bool] = None
         self.lock = threading.Lock()
 
-    def report(self, kind: str, title: str, detail: str = "", ok: Optional[bool] = None) -> None:
+    def report(self, kind: str, title: str, detail: str = "", ok: Optional[bool] = None, summary: str = "") -> None:
         with self.lock:
-            self.events.append({"n": len(self.events) + 1, "time": time.time(), "kind": kind, "title": title, "detail": detail, "ok": ok})
+            self.events.append({"n": len(self.events) + 1, "time": time.time(), "kind": kind, "title": title, "detail": detail, "ok": ok,
+                                "summary": summary, "frame": self.picture_number})
             if kind != "result":
                 self.activity = title
 
-    def show_picture(self, picture: bytes, url: str) -> None:
+    def show_picture(self, picture: Optional[bytes], url: str = "", caption: str = "", box: Optional[List[float]] = None) -> None:
+        """Add a picture of the browser, with what is happening in it. Without a picture, the last one is used again."""
         with self.lock:
-            self.picture, self.page_url = picture, url
+            last = self.frames[-1] if self.frames else None
+            if picture is None and last is None or last and (last["caption"], last["box"], last["url"]) == (caption, box, url or last["url"]):
+                return
+            self.page_url = url or last["url"]
             self.picture_number += 1
+            self.frames.append({"n": self.picture_number, "url": self.page_url, "caption": caption, "box": box, "picture": picture or last["picture"]})
+            del self.frames[:-KEEP_FRAMES]
+
+    def picture(self, number: int = 0) -> Optional[bytes]:
+        """A picture by its number, or the newest one."""
+        with self.lock:
+            return next((f["picture"] for f in reversed(self.frames) if number in (0, f["n"])), None)
 
 
 class TaskRunner:
@@ -124,6 +138,8 @@ class TaskRunner:
             return {
                 "run_id": run.id, "task": run.task, "status": status, "activity": run.activity, "message": run.message,
                 "events": run.events[after:], "approval": run.approval, "picture": run.picture_number, "page_url": run.page_url,
+                "frames": [{k: v for k, v in f.items() if k != "picture"} for f in run.frames],
+                "found": [{k: e.get(k) for k in ("name", "date", "price", "currency", "url")} for e in spread(_new_events(values), 30)],
                 "plan": values.get("plan", []), "current": values.get("current", 1), "answer": values.get("answer", "") if finished else "",
                 "completed": bool(values.get("completed")) if finished else False, "warnings": values.get("warnings", []) if finished else [],
                 "summary": _summary(values),
@@ -227,9 +243,14 @@ def _config(run_id: str) -> Dict[str, Any]:
     return {"configurable": {"thread_id": run_id}}
 
 
+def _new_events(values: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Events found in this task, without those remembered from the one before."""
+    return values.get("events", [])[values.get("earlier_events", 0):]
+
+
 def _summary(values: Dict[str, Any]) -> Dict[str, Any]:
     log = values.get("log", [])
-    sites = dict.fromkeys(u.split("/")[2] for e in log if e["ok"] for u in e["note"].split() if u.startswith("http") and e["label"].startswith("Opening "))
-    return {"actions": len(log), "worked": sum(e["ok"] for e in log), "sites": list(sites), "events_found": len(values.get("events", [])),
+    sites = dict.fromkeys(u.split("/")[2] for e in log if e["ok"] for u in e["note"][:250].split() if u.count("/") > 2 and u.startswith("http") and e["label"].startswith("Opening "))
+    return {"actions": len(log), "worked": sum(e["ok"] for e in log), "sites": list(sites), "events_found": len(_new_events(values)),
             "approved": [a["title"] for a in values.get("approvals", []) if a["choice"] == "approved"],
             "rejected": [a["title"] for a in values.get("approvals", []) if a["choice"] == "rejected"]}

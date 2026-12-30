@@ -23,6 +23,7 @@ PAGES = {
         <label>Card number <input name="card"></label><label>Password <input type="password"></label><button>Pay ₹799</button><button>Log in</button>""",
     "/tabs": """<title>Tabs</title><a href="/list" target="_blank">Open in a new tab</a>""",
     "/pick": """<title>Pick</title><button aria-pressed="false" onclick="this.setAttribute('aria-pressed', this.getAttribute('aria-pressed') !== 'true')">Seat A1</button>""",
+    "/locked": """<title>Locked</title><input readonly aria-label="Search all events">""",
     "/captcha": "<title>Just a moment...</title><p>Verify you are human</p>",
 }
 

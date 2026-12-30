@@ -108,6 +108,19 @@ def test_a_zero_price_only_counts_when_the_site_says_free():
     assert found_events.from_structured_data([json.dumps({**event, "isAccessibleForFree": True})], "https://x.example")[0]["price"] == 0
 
 
+def test_a_busy_first_page_does_not_crowd_out_later_ones():
+    def page(source, count, day):
+        return [{"name": f"{source} {i}", "date": f"2027-02-{day + i % 5:02}", "city": "", "venue": "", "price": None, "currency": "INR", "url": "", "source": source} for i in range(count)]
+    events = found_events.merge(found_events.merge([], page("home", 60, 10)), page("tech", 6, 3))
+    shown = found_events.spread(events, 16)
+    assert len(events) == 31 and sum(e["source"] == "tech" for e in shown) == 6 and len(shown) == 16 and shown[0]["source"] == "tech"
+    assert len({e["id"] for e in events}) == 31
+    again = found_events.merge(found_events.merge([], page("home", 60, 10), "https://x.example"), page("home", 60, 10), "https://x.example")
+    assert len(again) == 25  # reading the same page twice adds nothing
+    first = found_events.compare(events, 1, None, "2027-02-04")["earliest_on_each_website"]
+    assert list(first) == ["tech", "home"] and first["tech"]["date"] == "2027-02-04"
+
+
 def test_the_budget_in_a_task():
     for text, amount in {"options within ₹5,000, and plan": 5000, "under Rs. 2000 please": 2000, "a budget of 3k": 3000, "within 5 km": None,
                          "find AI events": None, "in under 3 days": None}.items():
@@ -142,7 +155,7 @@ def test_a_whole_task_from_plan_to_checked_answer(runner, site):
     for expected in ("Understanding task", "Creating execution plan", "Plan ready", "Extracting event information", "Comparing prices and dates",
                      "Verified", "Verifying the final answer", "Task completed"):
         assert expected in titles
-    assert run.picture[:2] == b"\xff\xd8" and view["page_url"] == f"{site}/list"
+    assert run.picture()[:2] == b"\xff\xd8" and view["page_url"] == f"{site}/list"
     ranked = json.loads(tasks.graph.get_state(task_runs._config(run.id)).values["outcome"]["result"])
     assert ranked["total"] == 1598 and ranked["left_over"] == 3402
 
@@ -251,6 +264,19 @@ def test_links_from_the_task_and_own_pages_are_known(runner, live_app):
     tasks, _ = runner(plan(), call("browser_navigate", url="/seats?event_id=2&schedule_id=3"), done(answer))
     view = wait(tasks, go(tasks, live_app, "Open /seats?event_id=2&schedule_id=4 too"))
     assert view["answer"] == answer and not view["warnings"]
+
+
+def test_the_user_can_see_what_the_agent_does(runner, site):
+    tasks, _ = runner(plan(), call("browser_navigate", url=f"{site}/pick", why="It lists the seats."), on("Seat A1"), call("browser_navigate", url=f"{site}/list"), done())
+    run = go(tasks, site)
+    view = wait(tasks, run)
+    captions = [f["caption"] for f in view["frames"]]
+    marked = next(f for f in view["frames"] if f["box"])
+    assert marked["caption"] == "Clicking “Seat A1”" and all(0 <= n <= 1 for n in marked["box"]) and marked["box"][2] > 0
+    assert captions.index(marked["caption"]) < captions.index("After clicking “Seat A1”") < captions.index("Found 3 events on this page")
+    assert run.picture(marked["n"]) != run.picture() and run.picture(999) is None and len(view["found"]) == 3
+    assert next(e for e in view["events"] if e["kind"] == "tool")["detail"] == "It lists the seats."
+    assert [e["summary"] for e in view["events"] if e["kind"] == "result"][:2] == ["Opened “Pick”.", "“Seat A1” is now selected."]
 
 
 def test_websites_with_a_human_check_are_left(runner, site):

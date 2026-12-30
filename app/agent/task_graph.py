@@ -21,7 +21,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
-from app.agent.found_events import budget_in, from_structured_data, merge, over_budget
+from app.agent.found_events import budget_in, from_structured_data, merge, over_budget, spread
 from app.agent.graph import CLAIMS_DONE, TeamChatModel, today_label, unsupported_prices
 from app.agent.task_tools import LABELS, PAGE_ACTIONS, Toolbox, make_plan
 from app.browser.safety import ASK, REFUSE
@@ -52,6 +52,7 @@ class TaskState(TypedDict, total=False):
     outcome: Optional[Dict[str, Any]]  # its result: {ok, result}
     log: List[Dict[str, Any]]  # what was done: {label, ok, note}
     events: List[Dict[str, Any]]
+    earlier_events: int  # how many of them came from the previous task
     known: List[int]  # numbers that tools or pages have shown, so prices in the answer can be checked
     links: List[str]
     approvals: List[Dict[str, Any]]
@@ -71,8 +72,8 @@ class TaskContext:
     clients: List[Any]
     browser: BrowserSession
     mcp_tools: List[McpTool]
-    report: Callable[..., None]  # report(kind, title, detail="", ok=None)
-    show_picture: Callable[[bytes, str], None]
+    report: Callable[..., None]  # report(kind, title, detail="", ok=None, summary="")
+    show_picture: Callable[..., None]  # show_picture(picture or None, url="", caption="", box=None)
     stopped: Callable[[], bool]
     deadline: float
     paused_until: Dict[str, float] = field(default_factory=dict)
@@ -130,7 +131,7 @@ Never plan to sign in, pay on other websites or create accounts."""
 
 REASON_RULES = """You are the browser agent of Chartbot, working on a task step by step. Today is {today}.
 Choose exactly one tool call that moves the task forward.
-- Real events are on websites such as https://allevents.in/chennai/artificial-intelligence, https://www.eventbrite.com/d/india--chennai/ai/ and https://www.meetup.com/find/in--chennai/ai/. Put the user's own city and topic in the address. AllEvents uses topics such as technology, artificial-intelligence, music, business and art.
+- Real events are on websites such as https://allevents.in/chennai/artificial-intelligence, https://www.eventbrite.com/d/india--chennai/ai/ and https://www.meetup.com/find/in--chennai/ai/. Put the user's own city and topic in the address. AllEvents uses topics such as technology, artificial-intelligence, music, business and art, and writes bangalore for Bengaluru.
 - The mcp_ tools only know Chartbot's own demo catalogue of a few invented events. Use them when the task mentions Chartbot or demo events.
 - Events are often collected from a page automatically: see EVENTS COLLECTED. If a page shows events that are not there, call extract_event_details. Then call compare_events with only the ids that fit the request.
 - To find missing prices, call extract_event_details with the event_ids that fit, up to 4 at a time. Some prices are not published: say so in the answer.
@@ -148,7 +149,7 @@ def _event_lines(events: List[Dict[str, Any]], limit: int = 16, budget: Optional
     def price(e):
         return "price not shown" if e["price"] is None else "free" if e["price"] == 0 else f"{e['price']:g} {e['currency']}"
     lines = [f"{e['id']}: {e['name'][:80]} | {e['date'] or 'date not shown'} | {e['city'] or e['venue']} | {price(e)}{' (OVER BUDGET)' if e['id'] in too_dear else ''} | {e['source']} | {e['url']}"
-             for e in events[:limit]]
+             for e in spread(events, limit)]
     return "\n".join(lines) + (f"\n(and {len(events) - limit} more)" if len(events) > limit else "")
 
 
@@ -262,7 +263,7 @@ def _tool_spec(tool: Any) -> Dict[str, Any]:
             field.pop("default")
         parameters["properties"][name] = field
     if "step" in parameters.get("properties", {}):
-        parameters["required"] = ["step", *parameters.get("required", [])]
+        parameters["required"] = ["step", *(["why"] if "why" in parameters["properties"] else []), *parameters.get("required", [])]
     return spec
 
 
@@ -306,20 +307,23 @@ def observe(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     return _look(state, ctx)
 
 
-def _look(state: TaskState, ctx: TaskContext) -> TaskState:
+def _look(state: TaskState, ctx: TaskContext, caption: str = "") -> TaskState:
     try:
         page = ctx.browser.observe()
     except BrowserError as e:
         ctx.report("note", "The page could not be read", str(e), False)
         return {"page": None}
-    ctx.show_picture(page.pop("picture"), page["url"])
     # Many event sites describe their events in a machine-readable way, so those are collected at once.
     known = state.get("events") or []
-    events = merge(known, from_structured_data(ctx.browser.structured_data(), page["url"]))
-    if len(events) > len(known):
+    events = merge(known, from_structured_data(ctx.browser.structured_data(), page["url"]), page["url"])
+    new = len(events) - len(known)
+    if new:
+        caption = f"Found {new} event{'s' * (new > 1)} on this page"
+    ctx.show_picture(page.pop("picture"), page["url"], caption or f"Looking at “{page['title'][:70]}”")
+    if new:
         ctx.report("note", f"Collected {len(events) - len(known)} events from the page", ", ".join(e["name"] for e in events[len(known):])[:400], True)
     page["text"] = page["text"][page["text_start"]:][:4000]
-    shown = page["text"][:1800] + " " + _event_lines(events, 100)
+    shown = page["text"][:1800] + " " + _event_lines(events, 200)
     return {"page": page, "events": events, "known": sorted({*state["known"], *_numbers(shown)})[-3000:],
             "links": list(dict.fromkeys([*state["links"], *(e["url"] for e in events), page["url"], *(e["href"] for e in page["elements"] if e["href"])]))[-400:]}
 
@@ -397,6 +401,12 @@ def approve(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     ctx, call = runtime.context, state["call"]
     toolbox = Toolbox(ctx, state)
     decision = toolbox.decide(call["name"], call["args"])
+    if call["name"] in ("browser_click", "browser_type") and decision.verdict != REFUSE and ctx.browser.is_open:
+        try:  # show the user what is about to be used
+            picture, box = ctx.browser.point(call["args"].get("ref", 0))
+            ctx.show_picture(picture, (state.get("page") or {}).get("url", ""), call["label"], box)
+        except (BrowserError, ValueError, TypeError):
+            pass  # the action itself will report the problem
     if decision.verdict != ASK:
         return {}
     if any(a["choice"] == "rejected" and _same(a, call, state.get("page")) for a in state["approvals"]):
@@ -427,8 +437,10 @@ def act(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     here = (state.get("page") or {}).get("url", "")
     if call["name"] == "browser_navigate" and here and str(call["args"].get("url", "")).rstrip("/") == here.rstrip("/"):
         return {"outcome": {"ok": False, "result": "This page is already open. Use it: collect its events, read it or click something."}}
-    ctx.report("tool", call["label"], LABELS.get(call["name"], "MCP"))
     args = call["args"]
+    ctx.report("tool", call["label"], " ".join(str(args.get("why") or "").split())[:160] or LABELS.get(call["name"], "MCP"))
+    if call["name"] not in ("browser_click", "browser_type"):  # those were shown with the element marked
+        ctx.show_picture(None, "", call["label"])
     if "ref" in args and not ctx.browser.is_open:  # approved after a restart, so the page has to be opened again
         try:
             args = {**args, "ref": _find_again(state, ctx)}
@@ -439,7 +451,7 @@ def act(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     if outcome["ok"] and call["name"] not in PAGE_ACTIONS and any(
             e["tool"] == call["name"] and e["ok"] and e["note"] == _note(outcome["result"]) for e in state["log"][-4:]):
         outcome = {"ok": False, "result": f"{REPEATED} Use the result you have, or do something else. It was: {outcome['result']}"}
-    text = outcome["result"] + " " + _event_lines(toolbox.events, 100)
+    text = outcome["result"] + " " + _event_lines(toolbox.events, 200)
     return {"outcome": outcome, "events": toolbox.events, "known": sorted({*state["known"], *_numbers(text)})[-3000:],
             "links": list(dict.fromkeys([*state["links"], *_links(text)]))[-400:]}
 
@@ -460,7 +472,7 @@ def verify(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     ctx.check_stop()
     update: TaskState = {}
     if ctx.browser.is_open and call["name"] in PAGE_ACTIONS:
-        update = _look(state, ctx)
+        update = _look(state, ctx, "" if call["name"] == "browser_navigate" else f"After {call['label'][0].lower()}{call['label'][1:]}")
         after = update.get("page")
         if outcome["ok"]:
             problem = _problem(call, before, after)
@@ -474,7 +486,8 @@ def verify(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
             else:
                 outcome["result"] += _switched(call, before, after) + f" Checked: the page is now “{after['title']}” at {after['url']}."
     rejected = state["decision"] == "rejected"
-    ctx.report("result", "Verified" if outcome["ok"] else "Skipped, as you asked" if rejected else "That didn’t work", outcome["result"][:900], outcome["ok"])
+    ctx.report("result", "Verified" if outcome["ok"] else "Skipped, as you asked" if rejected else "That didn’t work", outcome["result"][:900], outcome["ok"],
+               summary=_in_short(call, outcome, update.get("page")))
     if state["decision"] == "approved":
         update["approvals"] = [*state["approvals"][:-1], {**state["approvals"][-1], "worked": outcome["ok"]}]
     return {**update, "outcome": outcome, "failures": 0 if outcome["ok"] or rejected else state["failures"] + 1,
@@ -482,6 +495,36 @@ def verify(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
 
 
 UNCHANGED = "Nothing changed on the page."
+
+
+def _in_short(call: Dict[str, Any], outcome: Dict[str, Any], page: Optional[Dict[str, Any]]) -> str:
+    """The result in one plain sentence, for people who do not want to read the details."""
+    name, result = call["name"], outcome["result"]
+    if not outcome["ok"]:
+        return re.split(r"(?<=[.!?])\s", result, maxsplit=1)[0][:180]
+    try:
+        data = json.loads(result)
+    except ValueError:
+        data = None
+    if name == "browser_navigate" and page:
+        return f"Opened “{page['title'][:90]}”."
+    if name == "browser_click":
+        change = re.search(r"“[^”]*” is (?:now selected|NO LONGER selected)", result)
+        return f"{change[0].replace('NO LONGER', 'no longer')}." if change else "The page responded."
+    if isinstance(data, dict) and "opened" in data:
+        priced = sum(isinstance(e.get("price"), (int, float)) for e in data["opened"])
+        return f"Opened {len(data['opened'])} event pages and found {priced or 'no'} price{'s' * (priced != 1)}."
+    if isinstance(data, dict) and "events_on_page" in data:
+        return f"Found {data['events_on_page']} events on this page."
+    if isinstance(data, dict) and "ranked" in data:
+        fits, unknown = [e for e in data["ranked"] if e.get("within_budget", True)], len(data.get("price_unknown", []))
+        text = f"{len(fits)} fit{'s' * (len(fits) == 1)} the budget of ₹{data['budget']:,.0f}." if data.get("budget") else f"{len(fits)} with a known price in rupees."
+        return text + (f" {unknown} without a known price in rupees." if unknown else "")
+    if name.startswith("mcp_"):
+        return "The MCP tool answered."
+    return {"browser_type": "The text was entered and the page responded.", "browser_scroll": "Moved along the page.",
+            "browser_read_page": "Read the text of the page.", "calculate_budget": "Added up the costs.", "verify_action": "The expected text is on the page.",
+            "browser_screenshot": "Took a closer look at the page."}.get(name, "Done.")
 
 
 def _switched(call: Dict[str, Any], before: Optional[Dict[str, Any]], after: Dict[str, Any]) -> str:
@@ -545,7 +588,7 @@ def review(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     for link in links:
         answer = re.sub(r"\[([^\]]*)\]\(" + re.escape(link) + r"[^)]*\)", r"\1", answer).replace(link, "(link removed)")
     if not answer:
-        found = _event_lines(state["events"][:10])
+        found = _event_lines(spread(state["events"], 10))
         answer = "I couldn’t finish this task." + (" These are events I collected:\n\n" + "\n".join(f"- {line.split(': ', 1)[1]}" for line in found.splitlines()) if found else "")
     completed = state["completed"] and not problems
     return {"answer": answer, "warnings": warnings, "completed": completed, "current": len(state["plan"]) + 1 if completed else state["current"]}
@@ -580,6 +623,6 @@ RECURSION_LIMIT = (MAX_STEPS + 4) * 7
 
 
 def first_state(task: str, background: str = "", events: Optional[List[Dict[str, Any]]] = None) -> TaskState:
-    return {"task": task, "background": background, "events": events or [], "log": [], "known": sorted(set(_numbers(_event_lines(events or [], 100)))),
+    return {"task": task, "background": background, "events": events or [], "earlier_events": len(events or []), "log": [], "known": sorted(set(_numbers(_event_lines(events or [], 100)))),
             "links": _links(_event_lines(events or [], 100)), "approvals": [], "steps_used": 0, "failures": 0, "replans": 0, "corrected": False,
             "warnings": [], "completed": False, "page": None, "outcome": None, "call": None, "decision": ""}

@@ -5,8 +5,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const make = (tag, className = "", text = "") => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
   const SAVED = "chartbot-agent-run", CONVERSATION = "chartbot-agent-conversation";
   const LABELS = { running: "Working", waiting_approval: "Needs you", completed: "Done", stopped: "Stopped", failed: "Failed", interrupted: "Paused" };
+  let photos = true;
   const form = $("agentForm"), input = $("agentTask"), startBtn = $("agentStart"), stopBtn = $("agentStop");
-  let runId = "", seen = 0, picture = 0, timer = 0, misses = 0, shownApproval = "";
+  let runId = "", seen = 0, timer = 0, misses = 0, shownApproval = "";
+  let frames = [], at = -1, live = true, player = 0, running = false; // pictures received, the one on screen, and whether it follows the agent
 
   $("conversation").classList.add("hidden"); document.querySelector(".composer-area").classList.add("hidden"); $("agentPage").classList.remove("hidden");
   document.querySelector(".crumb").lastChild.textContent = " Agent Mode"; $("agentNav").setAttribute("aria-current", "page");
@@ -25,10 +27,57 @@ document.addEventListener("DOMContentLoaded", () => {
   function setBusy(busy) { startBtn.disabled = busy; input.disabled = busy; stopBtn.classList.toggle("hidden", !busy); stopBtn.disabled = false; }
 
   function reset() {
-    clearTimeout(timer); seen = 0; picture = 0; misses = 0; shownApproval = "";
+    clearTimeout(timer); clearTimeout(player); player = 0; frames = []; at = -1; live = true; seen = 0; misses = 0; shownApproval = "";
     $("agentSteps").replaceChildren(); $("agentPlan").replaceChildren(); $("agentApproval").replaceChildren(); $("agentResult").replaceChildren();
     $("agentResult").classList.add("hidden"); $("agentShot").classList.add("hidden"); $("agentShotEmpty").classList.remove("hidden");
+    for (const id of ["agentMark", "agentCaptionBar", "agentPhotos", "agentFound"]) $(id).classList.add("hidden");
+    $("agentLast").textContent = "";
     $("agentUrl").textContent = "No page open"; $("agentError").textContent = ""; $("agentLive").classList.remove("hidden"); $("agentIntro").classList.add("hidden");
+  }
+
+  // ---- Browser pictures ----
+  // Each picture stays long enough to be seen, even when the agent is faster.
+  function draw(index) {
+    const frame = frames[index]; if (!frame) return;
+    at = index;
+    const image = new Image(), src = `/api/agent/runs/${runId}/screenshot?n=${frame.n}`;
+    image.onload = () => {
+      if (frames[at] !== frame) return;
+      const mark = $("agentMark");
+      $("agentShot").src = src; $("agentShot").alt = `The agent’s browser: ${frame.caption}`; $("agentShot").classList.remove("hidden"); $("agentShotEmpty").classList.add("hidden");
+      mark.classList.toggle("hidden", !frame.box);
+      if (frame.box) ["left", "top", "width", "height"].forEach((side, i) => { mark.style[side] = `${frame.box[i] * 100}%`; });
+      $("agentUrl").textContent = frame.url; $("agentCaption").textContent = frame.caption;
+    };
+    image.src = src;
+    $("agentCaptionBar").classList.remove("hidden"); $("agentPhotos").classList.toggle("hidden", photos);
+    count();
+  }
+  function count() {
+    $("agentCount").textContent = `${at + 1} of ${frames.length}`; $("agentPrev").disabled = at <= 0; $("agentNext").disabled = at >= frames.length - 1;
+  }
+  function play() {
+    player = 0;
+    if (!live || at >= frames.length - 1) return;
+    draw(running ? at + 1 : frames.length - 1);
+    player = setTimeout(play, frames.length - at > 5 ? 600 : 1400);
+  }
+  function addFrames(list) {
+    const last = frames.length ? frames[frames.length - 1].n : 0, fresh = list.filter(f => f.n > last);
+    if (!fresh.length) return;
+    if (!frames.length && fresh.length > 3) at = fresh.length - 2; // reconnected to a running task: start at the present
+    frames.push(...fresh); count(); if (!player) play();
+  }
+  function browse(step) { live = at + step >= frames.length - 1; draw(Math.min(Math.max(at + step, 0), frames.length - 1)); if (live && !player) play(); }
+  function showFound(run) {
+    const total = run.summary.events_found; $("agentFound").classList.toggle("hidden", !total); if (!total) return;
+    $("agentFoundTitle").textContent = `${total} event${total === 1 ? "" : "s"} found so far`;
+    $("agentFoundList").replaceChildren(...run.found.map(e => {
+      const item = make("li"), link = make(/^https?:/.test(e.url || "") ? "a" : "span", "", e.name);
+      if (link.href !== undefined) { link.href = e.url; link.target = "_blank"; link.rel = "noopener"; }
+      item.append(link, make("small", "", `${e.date || "date not shown"} · ${e.price == null ? "price not shown" : e.price === 0 ? "free" : e.currency === "INR" ? `₹${e.price.toLocaleString("en-IN")}` : `${e.price} ${e.currency}`}`));
+      return item;
+    }));
   }
 
   // ---- Progress ----
@@ -38,11 +87,13 @@ document.addEventListener("DOMContentLoaded", () => {
       const last = [...list.children].reverse().find(item => item.dataset.kind === "tool" || item.dataset.kind === "review");
       if (last && !last.dataset.ok) {
         last.dataset.ok = event.ok ? "yes" : "no"; last.querySelector("i").textContent = event.ok ? "✓" : "!";
-        const more = make("details"); more.append(make("summary", "", event.title), make("pre", "", event.detail)); last.querySelector("div").append(more);
+        if (event.summary) last.querySelector("div").append(make("p", "agent-outcome", event.summary));
+        const more = make("details"); more.append(make("summary", "", event.ok ? "Checked. Show details" : "Show details"), make("pre", "", event.detail)); last.querySelector("div").append(more);
+        $("agentLast").textContent = `Last step: ${last.querySelector("strong").textContent}${event.summary ? ` → ${event.summary}` : ""}`;
         return;
       }
     }
-    if (event.kind === "think" || event.kind === "wait" && list.lastElementChild?.dataset.kind === "wait" && list.lastElementChild.querySelector("strong").textContent === event.title) return;
+    if (event.kind === "plan" && event.title === "Creating execution plan" || event.kind === "think" || event.kind === "wait" && list.lastElementChild?.dataset.kind === "wait" && list.lastElementChild.querySelector("strong").textContent === event.title) return;
     const item = make("li"); item.dataset.kind = event.kind;
     if (event.ok !== null) item.dataset.ok = event.ok ? "yes" : "no";
     const body = make("div"); body.append(make("strong", "", event.title));
@@ -98,10 +149,8 @@ document.addEventListener("DOMContentLoaded", () => {
     run.events.forEach(addEvent); seen += run.events.length;
     $("agentStatus").textContent = LABELS[run.status]; $("agentStatus").dataset.status = run.status; $("agentActivity").textContent = run.activity;
     showPlan(run.plan, run.current, run.status); showApproval(run.approval);
-    if (run.picture !== picture) {
-      picture = run.picture; $("agentUrl").textContent = run.page_url;
-      $("agentShot").src = `/api/agent/runs/${runId}/screenshot?n=${picture}`; $("agentShot").classList.remove("hidden"); $("agentShotEmpty").classList.add("hidden");
-    }
+    running = run.status === "running" || run.status === "waiting_approval"; addFrames(run.frames); showFound(run);
+    if (!running) $("agentLast").textContent = "";
   }
   async function follow() {
     clearTimeout(timer);
@@ -121,6 +170,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ---- Controls ----
+  $("agentPrev").addEventListener("click", () => browse(-1)); $("agentNext").addEventListener("click", () => browse(1));
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const task = input.value.trim(); if (task.length < 3 || startBtn.disabled) return;
@@ -134,7 +184,7 @@ document.addEventListener("DOMContentLoaded", () => {
   stopBtn.addEventListener("click", async () => { stopBtn.disabled = true; $("agentActivity").textContent = "Stopping…"; try { await api(`/${runId}/stop`, {}); } catch (error) { $("agentError").textContent = error.message; stopBtn.disabled = false; } });
   document.querySelectorAll("[data-task]").forEach(button => button.addEventListener("click", () => { input.value = button.dataset.task; input.focus(); }));
 
-  fetch("/api/health").then(r => r.json()).then(health => { if (!health.agent_mode?.available) { startBtn.disabled = true; $("agentError").textContent = health.agent_mode?.reason || ""; } }).catch(() => {});
+  fetch("/api/health").then(r => r.json()).then(health => { photos = health.agent_mode?.photos !== false; if (!health.agent_mode?.available) { startBtn.disabled = true; $("agentError").textContent = health.agent_mode?.reason || ""; } }).catch(() => {});
   const saved = sessionStorage.getItem(SAVED);
   if (saved) { reset(); runId = saved; api(`/${saved}`).then(run => { $("agentTaskShown").textContent = run.task; }).catch(() => {}); follow(); }
 });

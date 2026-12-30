@@ -19,6 +19,7 @@ from app.core.llm import LocalLLMClient
 from app.agent.permissions import gatekeeper
 from app.agent.router import AgentRouter
 from app.agent.event_agent import EventAgent
+from app.browser.session import light_pages
 from app.agent.task_runs import RunProblem, TaskRun, TaskRunner
 from app.mcp_server import MCP_PATH, McpEndpoint
 from app.core.cloud_llm import ToolCallingClient
@@ -150,7 +151,7 @@ def get_health() -> Dict[str, Any]:
             "recent_errors": agent.last_errors,
             "cloud": bool(agent.client and agent.client.is_cloud)
         },
-        "agent_mode": {"available": not task_runner.available, "reason": task_runner.available},
+        "agent_mode": {"available": not task_runner.available, "reason": task_runner.available, "photos": not light_pages()},
         "llm_engine": {
             "target_model": DEFAULT_LLM_MODEL,
             "ollama_available": ollama_info["available"],
@@ -383,8 +384,9 @@ def follow_task(run_id: UUID, after: int = 0) -> Dict[str, Any]:
     return task_runner.view(_find_run(run_id), max(after, 0))
 
 @app.get("/api/agent/runs/{run_id}/screenshot")
-def task_screenshot(run_id: UUID) -> Response:
-    picture = _find_run(run_id).picture
+def task_screenshot(run_id: UUID, n: int = 0) -> Response:
+    """One of the newest pictures, by its number. 0 means the last one."""
+    picture = _find_run(run_id).picture(n)
     if picture is None:
         raise HTTPException(status_code=404, detail="There is no screenshot yet.")
     return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

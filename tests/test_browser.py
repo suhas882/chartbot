@@ -66,6 +66,12 @@ def test_a_link_in_a_new_tab_is_followed_and_the_old_tab_closed(browser, site):
         assert browser._run(lambda: len(browser._context.pages)) == 1
 
 
+def test_a_box_that_cannot_be_typed_in_is_reported_at_once(browser, site):
+    browser.navigate(f"{site}/locked")
+    with pytest.raises(BrowserError, match="cannot be typed in"):
+        browser.type(ref(browser.observe(), "Search all events"), "music")
+
+
 def test_a_dropped_connection_is_tried_again(browser, site):
     assert browser.navigate(f"{site}/flaky")["title"] == "Back"
 

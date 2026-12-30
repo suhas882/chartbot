@@ -6,7 +6,8 @@ import re
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
 
-MAX_EVENTS = 40
+MAX_EVENTS = 150
+MAX_PER_PAGE = 25  # a busy homepage must not crowd out the pages that follow
 DEMO_SOURCE = "Chartbot demo catalogue"
 
 
@@ -93,9 +94,12 @@ def grounded(event: Dict[str, Any], page_text: str) -> Optional[Dict[str, Any]]:
             "currency": _text(event.get("currency"), 3).upper() or "INR"}
 
 
-def merge(known: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def merge(known: List[Dict[str, Any]], new: List[Dict[str, Any]], page: str = "") -> List[Dict[str, Any]]:
     """Add events, or fill in what was missing when a second page tells more about the same one."""
     result = [dict(e) for e in known]
+    same_page = [e for e in result if page and e.get("page") == page]  # the page may be read several times
+    batch = same_page[0]["batch"] if same_page else max((e.get("batch", 0) for e in result), default=0) + 1
+    added = len(same_page)
     for event in new:
         same = next((e for e in result if e["name"].lower() == event["name"].lower() and e["source"] == event["source"]
                      and (not e["date"] or not event["date"] or e["date"] == event["date"])), None)
@@ -103,9 +107,20 @@ def merge(known: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> List[Dict[s
             if event.get("price") is not None:
                 same.update(price=event["price"], currency=event["currency"])
             same.update({k: event[k] for k in ("date", "city", "venue", "url") if event.get(k) and not same.get(k)})
-        elif len(result) < MAX_EVENTS:
-            result.append({"id": f"E{len(result) + 1}", **event})
+        elif len(result) < MAX_EVENTS and added < MAX_PER_PAGE:
+            added += 1
+            result.append({"id": f"E{len(result) + 1}", **event, "batch": batch, "page": page})
     return result
+
+
+def spread(events: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """At most `limit` events, taken evenly from all pages they came from, newest page first."""
+    pages: Dict[int, List[Dict[str, Any]]] = {}
+    for e in events:
+        pages.setdefault(e.get("batch", 0), []).append(e)
+    newest_first = [pages[b] for b in sorted(pages, reverse=True)]
+    chosen = [e for turn in range(max(map(len, newest_first), default=0)) for page in newest_first for e in page[turn:turn + 1]][:limit]
+    return sorted(chosen, key=lambda e: (-e.get("batch", 0), int(e["id"][1:])))
 
 
 def fill_in(known: List[Dict[str, Any]], event_id: str, found: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -148,7 +163,10 @@ def pick(events: List[Dict[str, Any]], ids: str) -> List[Dict[str, Any]]:
 
 def compare(events: List[Dict[str, Any]], people: int, budget: Optional[float], today: str) -> Dict[str, Any]:
     """Rank upcoming events by total cost. Unknown and foreign prices are listed apart instead of guessed."""
-    rows, unknown, past = [], [], 0
+    rows, unknown, past, earliest = [], [], 0, {}
+    for e in events:
+        if e["date"] >= today and e["date"] < earliest.get(e["source"], {"date": "9999"})["date"]:
+            earliest[e["source"]] = {"id": e["id"], "name": e["name"], "date": e["date"]}
     for e in events:
         if e["date"] and e["date"] < today:
             past += 1
@@ -163,7 +181,8 @@ def compare(events: List[Dict[str, Any]], people: int, budget: Optional[float], 
                 row["left_over" if total <= budget else "over_by"] = abs(budget - total)
             rows.append(row)
     rows.sort(key=lambda r: (not r.get("within_budget", True), r["total"], r["date"]))
-    return {"people": people, "budget": budget, "currency": "INR", "ranked": rows[:12], "price_unknown": unknown[:8], "past_events_left_out": past}
+    first = dict(sorted(earliest.items(), key=lambda item: item[1]["date"])[:4])
+    return {"earliest_on_each_website": first, "people": people, "budget": budget, "currency": "INR", "ranked": rows[:12], "price_unknown": unknown[:8], "past_events_left_out": past}
 
 
 def budget_for(events: List[Dict[str, Any]], people: int, budget: float) -> Dict[str, Any]:

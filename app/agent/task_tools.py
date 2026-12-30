@@ -21,6 +21,7 @@ EventIds = Annotated[str, BeforeValidator(lambda v: ",".join(map(str, v)) if isi
 
 class Step(BaseModel):
     step: int = Field(1, description="Number of the plan step this works on.")
+    why: str = Field("", description="Reason, under 12 words, for the user.")
 
 
 class Navigate(Step):
@@ -134,7 +135,7 @@ class Toolbox:
 
     @staticmethod
     def _tool(name: str, description: str, schema: type, work: Callable[..., Any]) -> StructuredTool:
-        def run(step: int = 1, **arguments: Any) -> Any:
+        def run(step: int = 1, why: str = "", **arguments: Any) -> Any:
             return work(**arguments)
         return StructuredTool.from_function(func=run, name=name, description=description, args_schema=schema)
 
@@ -158,7 +159,7 @@ class Toolbox:
         if name == "browser_navigate":
             return "Opening " + re.sub(r"^https?://(www\.)?", "", str(args.get("url", "")))[:80]
         if name == "browser_type":
-            return f"Typing “{str(args.get('text', ''))[:60]}”"
+            return f"Typing “{str(args.get('text', ''))[:60]}”" + (f" in{what}" if what else "")
         return LABELS.get(name, name) + (what if name == "browser_click" else "")
 
     def element(self, args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -250,7 +251,7 @@ class Toolbox:
             try:
                 self._navigate(event["url"])
                 page = self._ctx.browser.observe()
-                self._ctx.show_picture(page["picture"], page["url"])
+                self._ctx.show_picture(page["picture"], page["url"], f"Looking for the price of “{event['name'][:70]}”")
                 if page["human_check"]:
                     raise BrowserError("The site asks for a human check.")
                 found = found_events.from_structured_data(self._ctx.browser.structured_data(), page["url"])
@@ -280,7 +281,7 @@ class Toolbox:
         if not found:
             raise BrowserError("No events were found on this page.")
         before = len(self.events)
-        self.events = found_events.merge(self.events, found)
+        self.events = found_events.merge(self.events, found, page["url"])
         return {"read_from": how, "events_on_page": len(found), "new": len(self.events) - before,
                 "with_price": sum(e["price"] is not None for e in found)}
 

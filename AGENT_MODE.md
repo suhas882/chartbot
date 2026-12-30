@@ -85,6 +85,9 @@ approved it, nothing is pressed. Failed page loads are tried twice.
 - API keys are not passed to the browser. Downloads are off.
 - When memory runs low, the browser restarts before the next page and keeps its cookies. It does not open at all when there is too little.
 
+**What you see.** The button or field the agent is about to use is outlined in the picture, with a caption. Each step shows its reason and
+its result in one sentence, and the events found so far are listed under the picture. The arrows go back through the last 30 pictures.
+
 ## Approval
 
 Fixed rules in `app/browser/safety.py` decide, not the model:

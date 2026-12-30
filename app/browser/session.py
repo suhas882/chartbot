@@ -154,6 +154,7 @@ class BrowserSession:
         self._allowed_sites = allowed_sites_from_env() if allowed_sites is None else allowed_sites
         self._worker = ThreadPoolExecutor(1, thread_name_prefix="agent-browser")
         self._playwright = self._browser = self._context = self._page = self._proxy = None
+        self._light = False
         self._kept: Optional[Dict[str, Any]] = None
         self._old_pages: List[Any] = []
         self._seen: Dict[int, Dict[str, Any]] = {}
@@ -171,6 +172,10 @@ class BrowserSession:
 
     def click(self, ref: int, approved: bool = False) -> None:
         self._run(self._click, ref, approved)
+
+    def point(self, ref: int) -> tuple:
+        """A picture taken just before using an element, and where the element is in it, as fractions of the width and height."""
+        return self._run(self._point, ref)
 
     def type(self, ref: int, text: str, submit: bool = False, approved: bool = False) -> None:
         self._run(self._type, ref, text, submit, approved)
@@ -343,7 +348,21 @@ class BrowserSession:
                 "content_mark": hashlib.sha1(state.encode()).hexdigest()[:12], "picture_mark": _small(picture)}
 
     def _screenshot(self) -> bytes:
-        return self._open_page().screenshot(type="jpeg", quality=55, animations="disabled", caret="hide")
+        page = self._open_page()
+        hide = "img{opacity:0!important}" if self._light and not self.is_own(page.url) else ""  # their images were not loaded
+        return page.screenshot(type="jpeg", quality=55, animations="disabled", caret="hide", style=hide)
+
+    def _point(self, ref: int) -> tuple:
+        element = self._locate(ref)
+        element.scroll_into_view_if_needed()
+        box, picture = element.bounding_box(), self._screenshot()
+        if not box:
+            return picture, None
+        wide, high = VIEWPORT["width"], VIEWPORT["height"]
+        left, top = max(box["x"], 0), max(box["y"], 0)
+        right, bottom = min(box["x"] + box["width"], wide), min(box["y"] + box["height"], high)
+        inside = right > left and bottom > top
+        return picture, [round(left / wide, 4), round(top / high, 4), round((right - left) / wide, 4), round((bottom - top) / high, 4)] if inside else None
 
     def _locate(self, ref: int):
         page, known = self._open_page(), self._seen.get(int(ref))
@@ -380,6 +399,8 @@ class BrowserSession:
 
     def _type(self, ref: int, text: str, submit: bool, approved: bool) -> None:
         field, known = self._locate(ref), self._seen[int(ref)]
+        if not known["options"] and not field.is_editable():
+            raise BrowserError(f"“{known['name']}” cannot be typed in on this website. Open the address of a fitting list page directly instead.")
 
         def act():
             if known["options"]:
