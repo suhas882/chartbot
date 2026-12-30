@@ -145,6 +145,11 @@ def window_mode() -> bool:
     return os.getenv("AGENT_WINDOW", "off").strip().lower() in ("on", "1", "true") and not public
 
 
+def any_task() -> bool:
+    """Take on tasks that are not about events? Only in a window the user is watching. Search engines also refuse hidden browsers."""
+    return window_mode() and not allowed_sites_from_env()
+
+
 def light_pages() -> bool:
     """Load other websites without their scripts and images? That cuts the browser's memory from about 500 MB to 120 MB on heavy sites."""
     choice = os.getenv("BROWSER_LIGHT", "auto").strip().lower()
@@ -225,6 +230,11 @@ class BrowserSession:
         """The page's own machine-readable descriptions (schema.org), which many event sites publish."""
         return self._run(lambda: self._open_page().evaluate(
             "() => [...document.querySelectorAll('script[type=\"application/ld+json\"]')].slice(0, 30).map(s => s.textContent.slice(0, 200000))"))
+
+    def links(self) -> List[List[str]]:
+        """Text and address of the links on the page."""
+        return self._run(lambda: self._open_page().evaluate(
+            "() => [...document.querySelectorAll('a[href^=\"http\"], a[href^=\"/\"]')].slice(0, 1500).map(a => [(a.innerText || a.getAttribute('aria-label') || a.title || a.querySelector('img[alt]')?.alt || '').replace(/\\s+/g, ' ').trim().slice(0, 200), a.href.slice(0, 2000)]).filter(l => l[0])"))
 
     @property
     def is_open(self) -> bool:

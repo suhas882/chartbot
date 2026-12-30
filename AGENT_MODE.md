@@ -106,6 +106,19 @@ payment, the window stays open for you.
 Payment pages are recognised by English button names and card fields. Fields inside another website's frame cannot be seen, so there the
 agent may stop earlier. A public server never opens a window, even with this setting.
 
+### Any task, not only events
+
+In this window the agent also takes other website tasks, such as "Find three laptops under ₹60,000 and compare them". Tasks that mention
+events, seats or Chartbot work as before. For the others it:
+
+- opens a website you name, a well-known one, or a DuckDuckGo search
+- collects products, jobs and similar things. A name must be on the page, and a price must stand between that name and the next one
+- takes notes, so that facts from one page are still there on the next. A note with numbers that are not on the page is refused
+- follows the same rules for buying, sending and signing in
+
+This needs the window, because search engines refuse hidden browsers, and it is never on for a public server. `BROWSER_ALLOWED_SITES`
+switches it off. It works in the browser only, not with files or other programs, and some websites block automated browsers.
+
 ## Approval
 
 Fixed rules in `app/browser/safety.py` decide, not the model:

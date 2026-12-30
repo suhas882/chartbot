@@ -77,11 +77,11 @@ document.addEventListener("DOMContentLoaded", () => {
   function browse(step) { live = at + step >= frames.length - 1; draw(Math.min(Math.max(at + step, 0), frames.length - 1)); if (live && !player) play(); }
   function showFound(run) {
     const total = run.summary.events_found; $("agentFound").classList.toggle("hidden", !total); if (!total) return;
-    $("agentFoundTitle").textContent = `${total} event${total === 1 ? "" : "s"} found so far`;
+    $("agentFoundTitle").textContent = `${total} ${run.general ? "item" : "event"}${total === 1 ? "" : "s"} found so far`;
     $("agentFoundList").replaceChildren(...run.found.map(e => {
       const item = make("li"), link = make(/^https?:/.test(e.url || "") ? "a" : "span", "", e.name);
       if (link.href !== undefined) { link.href = e.url; link.target = "_blank"; link.rel = "noopener"; }
-      item.append(link, make("small", "", `${e.date || "date not shown"} · ${e.price == null ? "price not shown" : e.price === 0 ? "free" : e.currency === "INR" ? `₹${e.price.toLocaleString("en-IN")}` : `${e.price} ${e.currency}`}`));
+      item.append(link, make("small", "", `${run.general ? [e.details?.slice(0, 60), e.date].filter(Boolean).map(t => `${t} · `).join("") : `${e.date || "date not shown"} · `}${e.price == null ? "price not shown" : e.price === 0 ? "free" : e.currency === "INR" ? `₹${e.price.toLocaleString("en-IN")}` : `${e.price} ${e.currency}`}`));
       return item;
     }));
   }
@@ -148,7 +148,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (run.message) box.append(make("p", "agent-notice", run.message));
     if (run.answer) { const body = make("div", "message-body"); body.innerHTML = window.chartbot.renderAnswer(run.answer); body.querySelectorAll("a").forEach(a => { a.target = "_blank"; }); box.append(body); }
     for (const warning of run.warnings) box.append(make("p", "agent-notice", `Please double-check: ${warning}`));
-    const facts = [`${s.worked} of ${s.actions} actions worked`, `${s.events_found} events collected`, s.sites.length && `Sites: ${s.sites.join(", ")}`,
+    const facts = [`${s.worked} of ${s.actions} actions worked`, `${s.events_found} ${run.general ? "items" : "events"} collected`, s.sites.length && `Sites: ${s.sites.join(", ")}`,
       s.approved.length && `You approved: ${s.approved.join("; ")}`, s.rejected.length && `You rejected: ${s.rejected.join("; ")}`].filter(Boolean);
     const list = make("ul", "agent-facts"); list.append(...facts.map(f => make("li", "", f))); box.append(list);
     if (run.status === "interrupted") {
@@ -198,6 +198,17 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-task]").forEach(button => button.addEventListener("click", () => { input.value = button.dataset.task; input.focus(); }));
 
   fetch("/api/health").then(r => r.json()).then(health => { photos = health.agent_mode?.photos !== false; if (health.agent_mode?.window) $("agentIntro").querySelector(".welcome-copy").textContent = "It asks for control, opens a browser window on this computer and does the steps while you watch. At the payment page it stops, and you take over."; if (!health.agent_mode?.available) { startBtn.disabled = true; $("agentError").textContent = health.agent_mode?.reason || ""; } }).catch(() => {});
+  // In a window on the user's own computer the agent takes any website task, so the examples show that too.
+  fetch("/api/health").then(r => r.json()).then(health => {
+    if (!health.agent_mode?.any_task) return;
+    input.placeholder = "Describe any task that can be done on a website…";
+    for (const [name, task] of [["Compare laptops under ₹60,000", "Find three laptops under ₹60,000, compare their prices and main features, and recommend one."],
+      ["Research a topic", "Read the Wikipedia pages about solar power and wind power in India and tell me which has more installed capacity."],
+      ["Find internships", "Find three data science internships in India and list the company, stipend and link of each."]]) {
+      const button = make("button", "", name); button.type = "button"; button.addEventListener("click", () => { input.value = task; input.focus(); });
+      document.querySelector(".agent-examples").append(button);
+    }
+  }).catch(() => {});
   const saved = sessionStorage.getItem(SAVED);
   if (saved) { reset(); runId = saved; api(`/${saved}`).then(run => { $("agentTaskShown").textContent = run.task; }).catch(() => {}); follow(); }
 });

@@ -13,9 +13,9 @@ from uuid import uuid4
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from app.agent.found_events import spread
+from app.agent.found_events import about_events, spread
 from app.agent.task_graph import MAX_SECONDS, RECURSION_LIMIT, TaskContext, TaskStopped, build_task_graph, first_state
-from app.browser.session import BrowserError, BrowserSession
+from app.browser.session import BrowserError, BrowserSession, any_task
 from app.core.cloud_llm import ModelUnavailable
 from app.core.privacy import PIIScrubber
 from app.mcp_client import discover
@@ -28,7 +28,7 @@ HANDOVER_SECONDS = 1800  # paying or signing in takes longer
 KEEP_RUNS = 20  # saved tasks, oldest removed first
 TASKS_PER_HOUR = int(os.getenv("AGENT_TASKS_PER_HOUR", "30"))
 ACTIVE = {"running", "waiting_approval"}
-BOOKING = re.compile(r"\b(?:book|buy|reserve|register|pay|payment|check\s?out|tickets?|seats?)\b", re.IGNORECASE)
+BOOKING = re.compile(r"\b(?:book|buy|reserve|register|pay|payment|check\s?out|tickets?|seats?|order|cart)\b", re.IGNORECASE)
 WAITING = {"approval": "Waiting for your approval", "control": "May the agent take control?", "yourself": "Your turn in the window",
            "payment": "Your turn: pay in the window", "finish": "The window is yours"}
 IN_WINDOW = {"payment": "Your turn: pay here. The agent has stopped.", "yourself": "Your turn. Press “Done” in Chartbot when the agent can carry on.",
@@ -104,8 +104,10 @@ class TaskRunner:
         last = next((r for r in reversed(self._runs.values()) if r.conversation_id == conversation_id and r.status == "completed"), None)
         previous = self.graph.get_state(_config(last.id)).values if last else {}
         background = f"{previous['task']}\nResult: {previous['answer']}" if previous.get("answer") else ""
+        was_general = bool(previous.get("general"))
+        general = any_task() and not about_events(clean, before=not was_general if previous else None)
         run = TaskRun(str(uuid4()), clean, conversation_id)
-        self._launch(run, first_state(clean, background, previous.get("events")), own_url)
+        self._launch(run, first_state(clean, background, previous.get("events") if was_general == general else None, general), own_url)
         return run
 
     def _launch(self, run: TaskRun, start: Any, own_url: str) -> None:
@@ -147,9 +149,9 @@ class TaskRunner:
                 "run_id": run.id, "task": run.task, "status": status, "activity": run.activity, "message": run.message,
                 "events": run.events[after:], "approval": run.approval, "picture": run.picture_number, "page_url": run.page_url,
                 "frames": [{k: v for k, v in f.items() if k != "picture"} for f in run.frames],
-                "found": [{k: e.get(k) for k in ("name", "date", "price", "currency", "url")} for e in spread(_new_events(values), 30)],
+                "found": [{k: e.get(k) for k in ("name", "date", "price", "currency", "url", "details")} for e in spread(_new_events(values), 30)],
                 "plan": values.get("plan", []), "current": values.get("current", 1), "answer": values.get("answer", "") if finished else "",
-                "completed": bool(values.get("completed")) if finished else False, "warnings": values.get("warnings", []) if finished else [], "window": run.window,
+                "completed": bool(values.get("completed")) if finished else False, "warnings": values.get("warnings", []) if finished else [], "window": run.window, "general": bool(values.get("general")),
                 "summary": _summary(values),
             }
 

@@ -25,6 +25,11 @@ PAGES = {
     "/pick": """<title>Pick</title><button aria-pressed="false" onclick="this.setAttribute('aria-pressed', this.getAttribute('aria-pressed') !== 'true')">Seat A1</button>""",
     "/locked": """<title>Locked</title><input readonly aria-label="Search all events">""",
     "/account": """<title>Account</title><button onclick="document.getElementById('w').textContent='Welcome back'">Sign in</button><p id="w">Please sign in</p>""",
+    "/shop": """<title>Laptops</title><nav>Home<br>Cart<br>Price 40000</nav><p>These are the laptops we have in stock today, sorted by popularity:</p>
+        <div><a href="/laptop?pid=7&track=SITE/a">Blue Book 14 (8 GB/512 GB)</a><p>₹45,990</p></div><div><a href="/laptop?pid=8">Grey Book Pro 16</a><p>₹72,500</p></div>""",
+    "/laptop": """<title>Blue Book 14</title><script type="application/ld+json">{"@type":"Product","name":"Blue Book 14","offers":{"@type":"Offer","price":"45990","priceCurrency":"INR"}}</script><h1>Blue Book 14</h1>""",
+    "/solar": "<title>Solar power</title><p>In 2026 the installed solar capacity of the country reached 140 GW according to the ministry.</p>",
+    "/wind": "<title>Wind power</title><p>In 2026 the installed wind capacity of the country reached 55 GW according to the ministry.</p>",
     "/captcha": "<title>Just a moment...</title><p>Verify you are human</p>",
 }
 

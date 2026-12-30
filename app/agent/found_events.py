@@ -4,7 +4,7 @@ import html
 import json
 import re
 from typing import Any, Dict, Iterable, List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 MAX_EVENTS = 150
 MAX_PER_PAGE = 40  # a busy homepage must not crowd out the pages that follow
@@ -38,8 +38,9 @@ def _nodes(data: Any, depth: int = 0) -> Iterable[Dict[str, Any]]:
                 yield from _nodes(data[key], depth + 1)
 
 
-def from_structured_data(blocks: List[str], page_url: str) -> List[Dict[str, Any]]:
-    """Read schema.org events, the format that event sites publish for search engines."""
+def from_structured_data(blocks: List[str], page_url: str, anything: bool = False) -> List[Dict[str, Any]]:
+    """Read schema.org events, the format that event sites publish for search engines. With `anything`, products and jobs too."""
+    wanted = ("Event", "Product", "JobPosting") if anything else ("Event",)
     found: Dict[tuple, Dict[str, Any]] = {}
     for block in blocks:
         try:
@@ -48,7 +49,9 @@ def from_structured_data(blocks: List[str], page_url: str) -> List[Dict[str, Any
             continue
         for node in _nodes(data):
             kinds = node.get("@type") or ""
-            if not any(str(k).endswith("Event") for k in (kinds if isinstance(kinds, list) else [kinds])) or not node.get("name"):
+            if anything and "JobPosting" in kinds:
+                node = {**node, "name": node.get("name") or node.get("title")}
+            if not any(str(k).endswith(wanted) for k in (kinds if isinstance(kinds, list) else [kinds])) or not node.get("name"):
                 continue
             place = node.get("location")
             place = (place[0] if place else {}) if isinstance(place, list) else place or {}
@@ -66,6 +69,8 @@ def from_structured_data(blocks: List[str], page_url: str) -> List[Dict[str, Any
                 "currency": next((_text(o["priceCurrency"], 3).upper() for o in offers if o.get("priceCurrency")), "INR" if not prices else ""),
                 "url": _text(node.get("url"), 300) or page_url, "source": urlsplit(page_url).hostname or "",
             }
+            if "JobPosting" in kinds:
+                event["details"] = ", ".join(filter(None, [_text(node.get("hiringOrganization"), 60), node.get("validThrough") and f"apply by {_text(node['validThrough'], 10)}"]))
             found.setdefault((event["name"].lower(), event["date"]), event)
     return list(found.values())
 
@@ -92,6 +97,57 @@ def grounded(event: Dict[str, Any], page_text: str) -> Optional[Dict[str, Any]]:
         price = None
     return {"name": name, "date": date, "city": _text(event.get("city"), 60), "venue": _text(event.get("venue"), 80), "price": price,
             "currency": _text(event.get("currency"), 3).upper() or "INR"}
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[\W_]+", " ", text.lower()).strip()
+
+
+def grounded_item(item: Dict[str, Any], page_text: str, links: List[List[str]], names: Iterable[str] = ()) -> Optional[Dict[str, Any]]:
+    """The same check for things other than events. A price must stand between this name and the next one of `names`, and the link is taken from the page itself."""
+    base = grounded(item, page_text)
+    if not base:
+        return None
+    text = re.sub(r"\s+", " ", page_text)
+    spots = [m.start() for m in re.finditer(re.escape(base["name"].lower()), text.lower())][:5]
+    others = [m.start() for n in names if _text(n) and _text(n).lower() != base["name"].lower() for m in re.finditer(re.escape(_text(n).lower()), text.lower())]
+    near = [text[s + len(base["name"]):min([o for o in others if o > s] + [s + 900])] for s in spots]
+    if base["price"] is not None and not any(re.search(rf"(?<![\d.]){base['price']:g}(?:\.0+)?(?![\d])", part.replace(",", "")) for part in near):
+        base["price"] = None
+    details, numbers = _text(item.get("details"), 160), set(re.findall(r"\d+", text.replace(",", "")))
+    base["details"] = details if set(re.findall(r"\d+", details.replace(",", ""))) <= numbers else ""
+    name = _plain(base["name"])
+    base["url"] = next((short_link(url) for label, url in links if len(name) > 5 and (name[:60] in _plain(label) or len(_plain(label)) > 14 and _plain(label) in name)), "")
+    return base
+
+
+# Without one of these words, a task is not about events and any suitable website may answer it.
+ABOUT_EVENTS = re.compile(r"\b(?:events?|concerts?|gigs?|festivals?|meet-?ups?|conferences?|hackathons?|seats?|shows?|chartbot|demo|catalogue|allevents|eventbrite)\b", re.I)
+REFERS_BACK = re.compile(r"^\s*(?:and|also|but|only|for|what about|how about)\b|\b(?:it|them|those|these|that one|the (?:first|second|third|last|same|cheapest|best) (?:one)?|again)\b", re.I)
+
+
+def skip_menus(text: str) -> str:
+    """Shops and portals start with long menus and filters, in short lines. Begin at the first real sentence or title."""
+    at = 0
+    for line in text.split("\n"):
+        if len(line) >= 60:
+            return text[at:]
+        at += len(line) + 1
+    return text
+
+
+def short_link(url: str) -> str:
+    """Long shop links are mostly tracking. Keep the address and the parts that say which page it is."""
+    if len(url) <= 160:
+        return url
+    parts = urlsplit(url)
+    kept = [(k, v) for k, v in parse_qsl(parts.query) if k.lower() in ("id", "pid", "p", "q", "v", "jk", "vjk", "k", "productid", "itemid")]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), ""))
+
+
+def about_events(task: str, before: Optional[bool] = None) -> bool:
+    """`before` says whether the previous task was about events, for follow-ups such as "book the first one"."""
+    return bool(ABOUT_EVENTS.search(task)) or bool(before and REFERS_BACK.search(task))
 
 
 def merge(known: List[Dict[str, Any]], new: List[Dict[str, Any]], page: str = "") -> List[Dict[str, Any]]:
@@ -123,11 +179,11 @@ def spread(events: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
     return sorted(chosen, key=lambda e: (-e.get("batch", 0), int(e["id"][1:])))
 
 
-def fill_in(known: List[Dict[str, Any]], event_id: str, found: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def fill_in(known: List[Dict[str, Any]], event_id: str, found: List[Dict[str, Any]], only_one: bool = False) -> List[Dict[str, Any]]:
     """Complete one event with what its own page says."""
     result = [dict(e) for e in known]
     event = next(e for e in result if e["id"] == event_id)
-    detail = next((f for f in found if f["name"].lower() == event["name"].lower()), None)
+    detail = next((f for f in found if f["name"].lower() == event["name"].lower()), found[0] if only_one and len(found) == 1 else None)
     if detail:
         if detail["price"] is not None:
             event.update(price=detail["price"], currency=detail["currency"])
@@ -135,7 +191,7 @@ def fill_in(known: List[Dict[str, Any]], event_id: str, found: List[Dict[str, An
     return result
 
 
-BUDGET = re.compile(r"\b(?:under|within|below|less than|up to|upto|at most|max(?:imum)?(?: of)?|budget(?: of| is)?)\s*(?:a budget of\s*)?(?:₹|rs\.?|inr)?\s*(\d[\d,]*)(k\b)?(?!\s*(?:km|min|hour|day|week|month|people|person|event|option|seat|ticket))", re.I)
+BUDGET = re.compile(r"\b(?:under|within|below|less than|up to|upto|at most|max(?:imum)?(?: of)?|budget(?: of| is)?)\s*(?:a budget of\s*)?(?:₹|rs\.?|inr)?\s*(\d[\d,]*)(k\b)?(?!\s*(?:km|min|hour|day|week|month|people|person|event|option|seat|ticket|gb|tb|kg|g\b|mg|inch|cm|year|minute|second|mile|calorie|%))", re.I)
 
 
 def budget_in(task: str) -> Optional[float]:
@@ -164,10 +220,8 @@ def by_date(events: List[Dict[str, Any]], today: str) -> List[List[Dict[str, Any
 
 def named_in(events: List[Dict[str, Any]], answer: str) -> List[Dict[str, Any]]:
     """Events whose name is in the answer, however its dashes, quotes and spaces were written."""
-    def plain(text):
-        return re.sub(r"[\W_]+", " ", text.lower()).strip()
-    text = f" {plain(answer)} "
-    names = [(e, plain(e["name"])) for e in events]
+    text = f" {_plain(answer)} "
+    names = [(e, _plain(e["name"])) for e in events]
     return [e for e, name in names if name and (f" {name[:40]}" if len(name) > 40 else f" {name} ") in text]
 
 
