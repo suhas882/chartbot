@@ -134,7 +134,7 @@ def run_tools(state: TeamState, runtime: Runtime[TeamContext]) -> TeamState:
             output = tools.run(name, function.get("arguments", ""))
         results.append(ToolMessage(json.dumps(output, ensure_ascii=False), tool_call_id=call.get("id") or ""))
     return {"messages": results, "evidence": [m.content for m in results], "active": active.name, "agents": joined,
-            "finished": tools.order is not None}
+            "finished": bool(tools.order or tools.question)}
 
 
 def review(state: TeamState, runtime: Runtime[TeamContext]) -> TeamState:

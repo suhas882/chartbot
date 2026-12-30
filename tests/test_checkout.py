@@ -203,3 +203,59 @@ def test_seat_tool_hides_taken_seats():
     after = tools.get_seats("Neon Nights")
     assert not set(first) & {s["seat_code"] for s in after["free_seats"]}
     assert after["recommended"][0]["seats"] != first
+
+
+# ---- "Book those" means what was just suggested ----
+
+LAWN_ANSWER = "Neon Nights: seats **MUM\u2011LAWN\u2011B\u201107** & **MUM\u2011LAWN\u2011B\u201108**, total \u20b94,998"
+BOTH_ANSWER = LAWN_ANSWER + ", or VIP MUM-VIP-1-04 & MUM-VIP-1-05"
+
+
+def after(answer, message, **booking):
+    agent, _ = make_agent(say("x"))
+    agent._remember("c", [], "Where should we sit?", answer)
+    agent.clients[0].replies = [call("book_best_seats", **{"event": "Neon Nights", "quantity": 2, **booking})]
+    reply = agent.respond(message, "c")
+    return reply, checkout.get_order(reply["redirect"].split("=")[1])["lines"][0] if "redirect" in reply else None
+
+
+@pytest.mark.parametrize("booking", [{}, {"tier_id": NEON_VIP}, {"quantity": 1}])
+def test_book_those_holds_exactly_the_suggested_seats(booking):
+    _, line = after(LAWN_ANSWER, "Book those for us", **booking)
+    assert line["seats"] == ["MUM-LAWN-B-07", "MUM-LAWN-B-08"] and line["total"] == 4998
+
+
+@pytest.mark.parametrize("name", ["**Neon Nights Music & Jazz Festival**, Mumbai", "**Neon Nights**"])
+def test_book_it_uses_the_suggested_ticket_type(name):
+    _, line = after(f"{name}: General Lawn Admission, \u20b94,998 for 2", "Great, book it")
+    assert line["ticket"] == "General Lawn Admission" and line["quantity"] == 2
+
+
+def test_book_those_asks_when_two_types_were_suggested():
+    reply, line = after(BOTH_ANSWER, "Book those")
+    assert line is None and "Which would you like?" in reply["response"]
+    assert "VIP Front Row Lounge" in reply["response"] and "General Lawn Admission" in reply["response"]
+    assert not checkout.taken_seats(NEON)
+
+
+@pytest.mark.parametrize("answer, message, seats", [
+    (BOTH_ANSWER, "Book the VIP ones", ["MUM-VIP-1-04", "MUM-VIP-1-05"]),
+    (BOTH_ANSWER, "book the lawn seats please", ["MUM-LAWN-B-07", "MUM-LAWN-B-08"]),
+    (LAWN_ANSWER, "Actually book VIP instead", ["MUM-VIP-1-04", "MUM-VIP-1-05"]),
+])
+def test_naming_a_ticket_type(answer, message, seats):
+    assert after(answer, message)[1]["seats"] == seats
+
+
+def test_a_new_number_or_a_fresh_request_is_respected():
+    assert len(after(LAWN_ANSWER, "Book 3 of those", quantity=3)[1]["seats"]) == 3
+    assert after(LAWN_ANSWER, "Book the best 2 seats for Neon Nights")[1]["ticket"] == VIP
+    _, gala = after(LAWN_ANSWER, "Book 2 at World Symphony Gala", event="World Symphony Gala")
+    assert gala["ticket"] == "Orchestra Front Center"
+
+
+def test_built_in_rules_also_book_what_was_suggested(client):
+    me = str(uuid4())
+    ask(client, "Which are the best seats at Neon Nights?", me)
+    assert "Which would you like?" in ask(client, "Book those for us", me)["response"]
+    assert ordered(client, ask(client, "Book the lawn ones", me))["lines"][0]["ticket"] == "General Lawn Admission"

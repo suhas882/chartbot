@@ -88,7 +88,7 @@ class EventAgent:
             if time.monotonic() < self._paused_until.get(client.model, 0):
                 notice = notice or f"{client.provider} was unavailable a moment ago, so this is a built-in answer."
                 continue
-            tools = self._tools(conversation_id)
+            tools = self._tools(conversation_id, message)
             try:
                 result = self._run_model(client, message, conversation_id, tools, deadline)
                 self.last_errors.pop(client.model, None)
@@ -108,9 +108,9 @@ class EventAgent:
             result["response"] = HELP_TEXT
         if notice:
             result["notice"] = notice
-            # Keep the exchange, so the model has the context once it is back.
-            clean, _ = PIIScrubber.scrub(message)
-            self._remember(conversation_id, self._history.get(conversation_id, []), clean, result["response"][:1500])
+        # Keep the exchange, so "book those" works and the model has the context once it is back.
+        clean, _ = PIIScrubber.scrub(message)
+        self._remember(conversation_id, self._history.get(conversation_id, []), clean, result["response"][:1500])
         return result
 
     def record_outcome(self, conversation_id: str, outcome: str) -> None:
@@ -118,8 +118,9 @@ class EventAgent:
         self._remember(conversation_id, self._history.get(conversation_id, []),
                        "[I answered the approval request in the app]", outcome)
 
-    def _tools(self, conversation_id: str) -> EventTools:
-        return EventTools(self.router.event_db, self.router.vector_store, conversation_id)
+    def _tools(self, conversation_id: str, message: str = "") -> EventTools:
+        answers = [m["content"] for m in self._history.get(conversation_id, []) if m["role"] == "assistant"]
+        return EventTools(self.router.event_db, self.router.vector_store, conversation_id, message, answers[-1] if answers else "")
 
     @staticmethod
     def _result(text: str, tools: EventTools, engine: str, notice: str = "") -> Dict[str, Any]:
@@ -152,7 +153,7 @@ class EventAgent:
         state = run_team(client, tools, history, clean, first, deadline)
         # After a booking the next question starts afresh with the Planner.
         self._last_agent[conversation_id] = PLANNER if tools.order else TEAM[state["active"]]
-        text = self._order_answer(tools.order) if tools.order else state["answer"]
+        text = self._order_answer(tools.order) if tools.order else tools.question or state["answer"]
         self._remember(conversation_id, history, clean, text)
         unsupported = state.get("unsupported")
         notice = f"Please double-check {', '.join(unsupported)}: I couldn't match it to the ticket data." if unsupported else ""
@@ -170,7 +171,7 @@ class EventAgent:
 
     def _run_planner(self, message: str, conversation_id: str) -> Optional[Dict[str, Any]]:
         text = message.lower().replace(",", "")
-        tools = self._tools(conversation_id)
+        tools = self._tools(conversation_id, message)
         try:
             pending = self._offers.get(conversation_id, {}).get("choosing_for")
             if re.search(r"\bcancel\b", text) and re.search(r"\bdemo-|\b(?:reservation|booking|hold|ticket|it|them)s?\b", text):
@@ -278,6 +279,10 @@ class EventAgent:
         amount = re.search(rf"\b(?:book|buy|reserve|hold)\b(?:\s+\w+)?\s+{NUMBER}\b", text) or re.search(
             rf"\b{NUMBER}\s+(?:\w+\s+){{0,3}}(?:tickets?|passes|seats?|people|persons?|adults|friends|of us)\b", text)
         named_event, cities = self.router.event_db.find_event_name(text), self._cities(text)
+        if pay and not named_event and not cities and not wants_best:
+            answer = self._book_suggested(tools, _number(amount.group(1)) if amount else 2)
+            if answer:
+                return answer
         if not named_event and not cities:
             choice = self._pick_offer(text, conversation_id)
             if choice:
@@ -304,6 +309,13 @@ class EventAgent:
             self._offer(conversation_id, matches, quantity, choosing_for=quantity, pay=pay)
             return "Which ticket would you like?\n\n" + "\n".join(self._option_line(o) for o in matches)
         return self._finish(tools, matches[0], quantity, pay)
+
+    def _book_suggested(self, tools: EventTools, quantity: int) -> Optional[str]:
+        """Book what the last answer suggested, or ask which one. None if it suggested nothing."""
+        if not tools.has_suggestion():
+            return None
+        tools.book_best_seats(quantity, any_event=True)
+        return tools.question or self._order_answer(tools.order)
 
     @staticmethod
     def _budget_and_people(text: str) -> Optional[Tuple[int, int]]:

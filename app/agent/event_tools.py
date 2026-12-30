@@ -22,6 +22,11 @@ def tool_schema(name: str, description: str, properties: Dict[str, Any], require
     return {"type": "function", "function": function}
 
 
+def _plain(text: str) -> str:
+    """Models like to use special hyphens and spaces, which would hide seat codes and names."""
+    return re.sub(r"[\u00a0\u202f\u2009]", " ", re.sub(r"[\u2010-\u2015]", "-", text))
+
+
 def _next_year_for(day: str, today: str) -> str:
     """The same month in the year it next comes round, as YYYY-MM."""
     year = int(today[:4]) + (day[5:7] < today[5:7])
@@ -39,6 +44,8 @@ FILTERS = {
 }
 PEOPLE = {"type": "integer", "description": "Number of tickets needed. Default 1."}
 MAX_PROPOSALS = 4
+SEAT_CODE = re.compile(r"\b[A-Z]{2,5}(?:-[A-Z0-9]{1,6}){2,3}\b")
+COUNT = re.compile(r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b(?! ones?\b)")
 
 TOOL_SCHEMAS = [
     tool_schema("search_events", "List events with date, venue, city and starting price.", FILTERS),
@@ -67,7 +74,7 @@ TOOL_SCHEMAS = [
             "to book, buy or pay for tickets, or to pick the best seats for them.",
             {"event": EVENT, "city": CITY, "quantity": {"type": "integer", "description": "Number of seats."},
              "tier_id": {"type": "integer", "description": "Only if the user chose a ticket type. Leave out to get the best type."},
-             "budget": {"type": "number", "description": "Total budget in rupees, if the user gave one."},
+             "budget": {"type": "number", "description": "Total budget in rupees, if the user gave one at any point."},
              "accessible": {"type": "boolean", "description": "True only if the user needs wheelchair accessible seats."}},
             ["event", "quantity"]),
     tool_schema("list_my_reservations", "List the demo holds made in this conversation.", {}),
@@ -81,13 +88,17 @@ TOOL_SCHEMAS = [
 class EventTools:
     """Runs tool calls for one conversation turn and records what was done."""
 
-    def __init__(self, event_db: EventDatabaseEngine, vector_store, conversation_id: str):
+    def __init__(self, event_db: EventDatabaseEngine, vector_store, conversation_id: str,
+                 message: str = "", last_answer: str = ""):
+        self._message = _plain(message).lower()
+        self._last_answer = _plain(last_answer)
         self._event_db = event_db
         self._vector_store = vector_store
         self._conversation_id = conversation_id
         self.steps: List[str] = []
         self.proposals: List[Dict[str, Any]] = []
         self.order: Optional[Dict[str, Any]] = None  # set once seats are held for payment
+        self.question = ""  # set when the user must choose before seats can be held
         self._tools: Dict[str, Callable[..., Dict[str, Any]]] = {
             "search_events": self.search_events,
             "get_ticket_options": self.get_ticket_options,
@@ -261,22 +272,70 @@ class EventTools:
         return {"status": "WAITING_FOR_USER_APPROVAL", "summary": quote["summary"], "total": quote["total"]}
 
     def book_best_seats(self, quantity: int, event: str = "", city: str = "", tier_id: int = None,
-                        budget: float = None, accessible: bool = False) -> Dict[str, Any]:
+                        budget: float = None, accessible: bool = False, any_event: bool = False) -> Dict[str, Any]:
         if self.order:
             raise ValueError("Seats are already waiting for payment in this reply.")
-        if not event and not city and tier_id is None:
+        if not event and not city and tier_id is None and not any_event:
             raise ValueError("Which event would you like seats for?")
         tiers = self._match(event, city)
+        agreed = self._agreed_choice(tiers, int(quantity))
+        if self.question:
+            return {"status": "ASK_THE_USER", "question": self.question}
+        if agreed:
+            tiers, tier_id, quantity = [agreed["tier"]], None, agreed["quantity"]
         if tier_id is not None:
             tiers = [t for t in tiers if t["tier_id"] == int(tier_id)]
             if not tiers:
                 raise ValueError("That ticket type does not belong to this event.")
-        chosen = checkout.best_seats(tiers, int(quantity), None if budget is None else float(budget), accessible)
+        if agreed and len(agreed["seats"]) == quantity:
+            chosen = {"tier_id": agreed["tier"]["tier_id"], "quantity": quantity, "seats": agreed["seats"]}
+        else:
+            chosen = checkout.best_seats(tiers, int(quantity), None if budget is None else float(budget), accessible)
         schedule_id = next(t["schedule_id"] for t in tiers if t["tier_id"] == chosen["tier_id"])
         self.order = checkout.create_order(schedule_id, [chosen], owner=self._conversation_id)
         self.steps.append(f"Picked the best seats for {self.order['event']}" if chosen["seats"] else f"Picked tickets for {self.order['event']}")
         self.steps.append("Opened the payment page")
         return {"status": "WAITING_FOR_PAYMENT", "lines": self.order["lines"], "total": self.order["total"]}
+
+    def has_suggestion(self) -> bool:
+        return bool(SEAT_CODE.search(self._last_answer))
+
+    def _agreed_choice(self, tiers: List[Dict[str, Any]], quantity: int) -> Optional[Dict[str, Any]]:
+        """What "book those" means: the seats or ticket type in the last answer. Never left to the model,
+        which might otherwise hold dearer seats than the ones it suggested."""
+        if re.search(r"\bbest\b", self._message) or self._event_db.find_event_name(self._message):
+            return None  # a fresh request, not a reply to the last answer
+        codes = set(SEAT_CODE.findall(self._last_answer))
+        said, event = self._last_answer.lower(), self._event_db.find_event_name(self._last_answer)
+        offers = []
+        for tier in tiers:
+            seats = sorted(codes & checkout.seat_codes(tier["schedule_id"], tier["tier_name"])) if codes else []
+            cities = {t["city"] for t in tiers if t["event_name"] == tier["event_name"]}
+            named = (tier["tier_name"].lower() in said and (tier["event_name"].lower() in said or tier["event_name"] == event)
+                     and (len(cities) == 1 or tier["city"].lower() in said))
+            if seats or (named and not codes):
+                offers.append({"tier": tier, "seats": seats})
+        if not offers:
+            return None
+        # "the VIP ones" may name a type from the same session, whether or not it was suggested.
+        sessions = {o["tier"]["schedule_id"] for o in offers}
+        spoken = [t for t in tiers if t["schedule_id"] in sessions and self._names(t, tiers)]
+        if spoken:
+            offers = [next((o for o in offers if o["tier"] is t), {"tier": t, "seats": []}) for t in spoken]
+        if len(offers) > 1:
+            self.question = "Which would you like?\n\n" + "\n".join(
+                f"- **{o['tier']['tier_name']}** at {o['tier']['event_name']}, {o['tier']['city']}: ₹{o['tier']['price']:,.0f} each"
+                + (f" ({', '.join(o['seats'])})" if o["seats"] else "") for o in offers)
+            return None
+        offer = offers[0]
+        # Without a number in the message, "those" means as many seats as were suggested.
+        return {**offer, "quantity": len(offer["seats"]) if offer["seats"] and not COUNT.search(self._message) else quantity}
+
+    def _names(self, tier: Dict[str, Any], tiers: List[Dict[str, Any]]) -> bool:
+        """Whether the message uses a word that only this ticket type has, such as "lawn"."""
+        others = " ".join(t["tier_name"] for t in tiers if t["schedule_id"] == tier["schedule_id"] and t is not tier)
+        own = set(re.findall(r"[a-z]+", tier["tier_name"].lower())) - set(re.findall(r"[a-z]+", others.lower()))
+        return bool((own - {"pass", "admission", "row"}) & set(re.findall(r"[a-z]+", self._message)))
 
     def propose_cancellation(self, reference: str) -> Dict[str, Any]:
         holds = reservations.list_holds(self._conversation_id)

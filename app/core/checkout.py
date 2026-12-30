@@ -62,6 +62,10 @@ def _seats(schedule_id: int) -> List[Dict[str, Any]]:
     ).get("data", [])
 
 
+def seat_codes(schedule_id: int, tier_name: str) -> Set[str]:
+    return {s["seat_code"] for s in _seats(schedule_id) if s["tier_name"] == tier_name}
+
+
 def _release(conn: sqlite3.Connection, token: str) -> None:
     """Drop an unpaid order. Paid orders are left alone."""
     if conn.execute("SELECT 1 FROM orders WHERE token = ? AND method = ''", (token,)).fetchone():
