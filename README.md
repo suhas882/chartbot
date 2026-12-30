@@ -171,6 +171,23 @@ Demo holds last 30 minutes, take no payment, and are stored in `data/reservation
 bookings and cancellations. Each may only use its own tools, and hands over when a request belongs to the other.
 The label above each AI answer shows who worked on it. Without a model, the built-in rules answer instead.
 
+The team is a **LangGraph** graph (`app/agent/graph.py`), using **LangChain** messages and its chat model interface:
+
+```mermaid
+graph TD
+    Start([Question]) --> Planner & Booking
+    Planner <--> tools
+    Booking <--> tools
+    Planner --> review
+    Booking --> review
+    tools -->|seats held| End([Answer])
+    review -->|price not in the data| Planner & Booking
+    review --> End
+```
+
+`tools` runs what an agent asked for and handles hand-overs. `review` checks prices and wording before the user sees an answer.
+LangSmith tracing is off. Turning it on with `LANGSMITH_TRACING` would send conversations to LangSmith.
+
 **Voice.** In browsers with speech recognition (such as Chrome and Edge), the microphone button turns speech into a question
 and reads that answer aloud. The browser does the recognition and may send the audio to its maker's online service.
 *Read aloud* speaks every answer.

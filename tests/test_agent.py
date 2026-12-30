@@ -6,8 +6,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.agent.event_agent import MAX_STEPS, EventAgent
+from app.agent.event_agent import EventAgent
 from app.agent.event_tools import TOOL_SCHEMAS, EventTools
+from app.agent.graph import MAX_STEPS
 from app.agent.router import AgentRouter
 from app.core import event_db, reservations
 from app.core.cloud_llm import ModelUnavailable, ToolCallingClient

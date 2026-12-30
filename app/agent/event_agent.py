@@ -1,21 +1,20 @@
 """
 Event agents: the model chooses tools, reads the results and repeats until it can answer.
-A Planner and a Booking agent (see team.py) share each conversation and hand over to each other.
+A Planner and a Booking agent (see team.py) share each conversation, run as a LangGraph graph (see graph.py).
 Without a model, a small rule-based planner runs the same tools for budgets and reservations,
 and every other question goes to the existing router.
 """
 
-import json
 import logging
 import re
 import time
 from collections import OrderedDict
-from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.agent.event_tools import EventTools
 from app.agent.router import AgentRouter
-from app.agent.team import HAND_OVER, PLANNER, Specialist, first_agent, other
+from app.agent.graph import TEAM, run_team
+from app.agent.team import PLANNER, Specialist, first_agent
 from app.core.cloud_llm import ModelUnavailable, ToolCallingClient
 from app.core.event_db import COMPARE_TERMS, mentions, today_in_india
 from app.core.privacy import PIIScrubber
@@ -23,10 +22,7 @@ from app.core.reservations import MAX_QUANTITY
 
 logger = logging.getLogger("chartbot.agent")
 
-MAX_STEPS = 8
-MAX_HANDOVERS = 2
 MAX_SECONDS = 25  # for the whole reply, including any backup model
-CALL_SECONDS = 10
 HISTORY_MESSAGES = 12
 MAX_CONVERSATIONS = 1000
 
@@ -37,18 +33,6 @@ NUMBER = r"(\d+|" + "|".join(NUMBER_WORDS) + r")"
 
 def _number(text: str) -> int:
     return NUMBER_WORDS.get(text) or int(text)
-
-
-def _today_label() -> str:
-    today = today_in_india()
-    return f"{date.fromisoformat(today):%A}, {today}"
-
-
-def _unsupported_prices(reply: str, evidence: List[str]) -> List[str]:
-    """Rupee amounts in a reply that appear in no tool result, user message or earlier answer."""
-    known = {int(float(n)) for text in evidence for n in re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d)", "", text))}
-    found = re.findall(r"₹\s*(\d[\d,]*)", reply)
-    return list(dict.fromkeys(f"₹{n.rstrip(',')}" for n in found if int(n.replace(",", "")) not in known))
 
 
 PAIR = re.compile(
@@ -65,10 +49,6 @@ CATEGORIES = {
 }
 
 
-CLAIMS_DONE = re.compile(
-    r"\b(?:hold|holds|reservation|booking|tickets?|seats?|cancellation)\b[^.\n]{0,25}\b(?:placed|confirmed|reserved|booked|completed|sent)\b"
-    r"|\b(?:I(?:'|’)?ve|I have|successfully)\s+(?:now\s+)?(?:placed|reserved|booked|held|cancelled|canceled)\b", re.IGNORECASE)
-APPROVAL_REMINDER = "Nothing changes until you press **Approve** below."
 HELP_TEXT = ("I couldn't answer that one. I can help with events across India: dates, venues, tickets, seats, "
              "budgets and demo reservations. Try “What events are coming up?”")
 
@@ -168,68 +148,15 @@ class EventAgent:
                    tools: EventTools, deadline: float) -> Dict[str, Any]:
         clean, _ = PIIScrubber.scrub(message)
         history = self._history.get(conversation_id, [])
-        active = first_agent(clean, self._last_agent.get(conversation_id, PLANNER))
-        agents = [active.name]
-        messages: List[Dict[str, Any]] = [
-            {"role": "system", "content": active.prompt(_today_label())},
-            *history,
-            {"role": "user", "content": clean},
-        ]
-        # Drafts sent back for correction are left out, so they cannot vouch for their own prices.
-        evidence = [m["content"] for m in messages[1:]]
-        corrected = False
-        for _ in range(MAX_STEPS):
-            remaining = deadline - time.monotonic()
-            if remaining <= 1:
-                break
-            reply = client.chat(messages, active.schemas(), timeout=min(CALL_SECONDS, remaining))
-            calls = reply.get("tool_calls") or []
-            if not calls:
-                text = (reply.get("content") or "").strip()
-                if not text:
-                    raise ModelUnavailable("empty reply")
-                unsupported = _unsupported_prices(text, evidence)
-                if unsupported and not corrected:
-                    corrected = True
-                    messages.append({"role": "assistant", "content": text})
-                    messages.append({"role": "user", "content": (
-                        f"Check your last reply: {', '.join(unsupported)} did not come from a tool result. "
-                        "Use the tools to confirm, then give the full corrected answer without mentioning this check.")})
-                    continue
-                text = re.sub(r"\s*\(?\btier[ _]?id\b:?\s*\d+\)?", "", text, flags=re.IGNORECASE)
-                if tools.proposals and CLAIMS_DONE.search(text):
-                    text = f"**Ready for your approval:** {'; '.join(p['description'] for p in tools.proposals)}.\n\n{APPROVAL_REMINDER}"
-                self._remember(conversation_id, history, clean, text)
-                self._last_agent[conversation_id] = active
-                return {**self._result(
-                    text, tools, f"{client.provider} · {client.model}",
-                    f"Please double-check {', '.join(unsupported)}: I couldn't match it to the ticket data." if unsupported else ""),
-                    "agents": agents}
-            # Tool calls are echoed back unchanged: Gemini needs its extra fields returned.
-            messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls})
-            for call in calls:
-                function = call.get("function") or {}
-                name = function.get("name", "")
-                if name == HAND_OVER and len(agents) <= MAX_HANDOVERS:
-                    active = other(active)
-                    agents.append(active.name)
-                    messages[0] = {"role": "system", "content": active.prompt(_today_label())}
-                    output = {"status": f"You are now the {active.name} agent. Carry on with the user's request."}
-                elif name == HAND_OVER:
-                    output = {"error": "Already handed over. Answer with what you have, or ask the user one question."}
-                elif name not in active.tools:
-                    output = {"error": f"The {active.name} agent has no tool '{name}'."}
-                else:
-                    output = tools.run(name, function.get("arguments", ""))
-                content = json.dumps(output, ensure_ascii=False)
-                evidence.append(content)
-                messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": content})
-            if tools.order:
-                text = self._order_answer(tools.order)
-                self._remember(conversation_id, history, clean, text)
-                self._last_agent[conversation_id] = PLANNER  # the booking is done, so start afresh
-                return {**self._result(text, tools, f"{client.provider} · {client.model}"), "agents": agents}
-        raise ModelUnavailable("no answer within the step or time limit", "took too long to answer")
+        first = first_agent(clean, self._last_agent.get(conversation_id, PLANNER))
+        state = run_team(client, tools, history, clean, first, deadline)
+        # After a booking the next question starts afresh with the Planner.
+        self._last_agent[conversation_id] = PLANNER if tools.order else TEAM[state["active"]]
+        text = self._order_answer(tools.order) if tools.order else state["answer"]
+        self._remember(conversation_id, history, clean, text)
+        unsupported = state.get("unsupported")
+        notice = f"Please double-check {', '.join(unsupported)}: I couldn't match it to the ticket data." if unsupported else ""
+        return {**self._result(text, tools, f"{client.provider} · {client.model}", notice), "agents": state["agents"]}
 
     def _remember(self, conversation_id: str, history: List[Dict[str, str]], question: str, answer: str) -> None:
         updated = [*history, {"role": "user", "content": question}, {"role": "assistant", "content": answer}]
