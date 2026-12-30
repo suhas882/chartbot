@@ -136,12 +136,13 @@ class AgentRouter:
         docs = self.vector_store.list_documents()
         doc_count = len(docs)
         text = (
-            "Hello! I can help you with events across India. Try asking me to:\n\n"
+            "Hello! I'm Chartbot. In this chat I can help you with events across India:\n\n"
             "- **Find events**: “What events are coming up in March?”\n"
             "- **Work to a budget**: “I have ₹5,000 for 2 people. Compare Mumbai and Chennai”\n"
             "- **Plan several events**: “Plan 3 events for 2 people within ₹25,000”\n"
             "- **Reserve demo tickets**: “Reserve 2 VIP tickets for Neon Nights”\n"
-            "- **Check seats and booking links**: “Show seat codes for World Symphony Gala”"
+            "- **Check seats and booking links**: “Show seat codes for World Symphony Gala”\n\n"
+            "For a task on another website, such as comparing laptops, open **Agent Mode**."
         )
         if doc_count:
             text += f"\n\nI can also answer questions from {doc_count} uploaded document(s)."

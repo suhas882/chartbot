@@ -124,7 +124,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if(requestEpoch!==chatEpoch)return;
       pending.remove();const row=addMessage("bot",data.response||"I couldn’t find an answer in the event data.");addAgentDetails(row,data);
       document.dispatchEvent(new CustomEvent("chartbot:answer",{detail:row.querySelector(".message-body").innerText}));
-    } catch(error) { if(requestEpoch!==chatEpoch||error.name==="AbortError")return; pending.remove();addMessage("bot",`I couldn’t reach the event assistant. ${error.message||"Please try again."}`); }
+    } catch(error) { if(requestEpoch!==chatEpoch||error.name==="AbortError")return; pending.remove();addMessage("bot",`I couldn’t reach Chartbot. ${error.message||"Please try again."}`); }
     finally { if(requestEpoch===chatEpoch){activeRequest=null;send.disabled=false;input.focus();} }
   });
   async function fetchHealth(){try{const res=await fetch("/api/health");if(!res.ok)throw 0;const data=await res.json();const ai=data.agent||{},ollama=data.llm_engine?.ollama_available;statusTitle.textContent=ai.model_connected?`${ai.provider} agent ready`:ollama?"Ollama connected":"Event data ready";modelLabel.textContent=ai.model_connected?`${ai.provider} · ${ai.model}`:ollama?data.llm_engine.active_model:"built-in answers";$("modelTag").textContent=ai.cloud?"CLOUD AI":ai.model_connected||ollama?"LOCAL AI":"BUILT-IN";}catch{statusTitle.textContent="Waiting for local service";}}

@@ -15,7 +15,8 @@ from langgraph.types import Command
 
 from app.agent.found_events import about_events, spread
 from app.agent.task_graph import MAX_SECONDS, RECURSION_LIMIT, TaskContext, TaskStopped, build_task_graph, first_state
-from app.browser.session import BrowserError, BrowserSession, any_task
+from app.browser.session import BrowserError, BrowserSession, any_task, window_mode
+from app.core.auth import agent_code
 from app.core.cloud_llm import ModelUnavailable
 from app.core.privacy import PIIScrubber
 from app.mcp_client import discover
@@ -37,6 +38,10 @@ IN_WINDOW = {"payment": "Your turn: pay here. The agent has stopped.", "yourself
 
 class RunProblem(Exception):
     """A request that cannot be done right now, in words for the user."""
+
+
+class CodeNeeded(RunProblem):
+    """A task that only people with the access code may start."""
 
 
 class TaskRun:
@@ -99,15 +104,17 @@ class TaskRunner:
 
     # ---- Requests ----
 
-    def start(self, task: str, conversation_id: str, own_url: str) -> TaskRun:
+    def start(self, task: str, conversation_id: str, own_url: str, any_website: bool = False) -> TaskRun:
         clean, _ = PIIScrubber.scrub(task.strip())
         last = next((r for r in reversed(self._runs.values()) if r.conversation_id == conversation_id and r.status == "completed"), None)
         previous = self.graph.get_state(_config(last.id)).values if last else {}
         background = f"{previous['task']}\nResult: {previous['answer']}" if previous.get("answer") else ""
         was_general = bool(previous.get("general"))
-        general = any_task() and not about_events(clean, before=not was_general if previous else None)
+        general = (any_task() or bool(agent_code())) and not about_events(clean, before=not was_general if previous else None)
+        if general and not any_task() and not any_website:
+            raise CodeNeeded("This task is not about events, so it needs the access code. Event tasks work without one.")
         run = TaskRun(str(uuid4()), clean, conversation_id)
-        self._launch(run, first_state(clean, background, previous.get("events") if was_general == general else None, general), own_url)
+        self._launch(run, first_state(clean, background, previous.get("events") if was_general == general else None, general, window_mode()), own_url)
         return run
 
     def _launch(self, run: TaskRun, start: Any, own_url: str) -> None:
@@ -183,7 +190,9 @@ class TaskRunner:
     # ---- The task's own thread ----
 
     def _work(self, run: TaskRun, start: Any, own_url: str) -> None:
-        browser = BrowserSession(own_url)
+        # A general task was let through by start(), so it may use any public website, also when it is resumed.
+        general = (start or self.graph.get_state(_config(run.id)).values).get("general")
+        browser = BrowserSession(own_url, [] if general else None)
         status, message = "failed", ""
         run.window = browser.window
         def stopped() -> bool:

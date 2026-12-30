@@ -116,8 +116,17 @@ events, seats or Chartbot work as before. For the others it:
 - takes notes, so that facts from one page are still there on the next. A note with numbers that are not on the page is refused
 - follows the same rules for buying, sending and signing in
 
-This needs the window, because search engines refuse hidden browsers, and it is never on for a public server. `BROWSER_ALLOWED_SITES`
-switches it off. It works in the browser only, not with files or other programs, and some websites block automated browsers.
+In the window it needs no code, and `BROWSER_ALLOWED_SITES` switches it off. It works in the browser only, not with files or other
+programs, and some websites block automated browsers.
+
+### Any task on a public server
+
+Set `AGENT_ACCESS_CODE` (at least 8 characters) on the server. Agent Mode then shows a field for the code. With the right code a task that is
+not about events may use any public website. Without it, only event tasks run, on the event websites. Leave the variable out to keep general
+tasks off. The code keeps strangers from using up your AI allowance and your server, so share it only with people you trust.
+
+You follow the task in the pictures on the page, since a server cannot open a window on your computer. Web search engines refuse hidden
+browsers, so there the agent goes straight to a website and uses that site's own search. Signing in and paying are not possible there.
 
 ## Approval
 

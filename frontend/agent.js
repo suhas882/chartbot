@@ -3,7 +3,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (location.pathname !== "/agent") return;
   const $ = (id) => document.getElementById(id);
   const make = (tag, className = "", text = "") => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
-  const SAVED = "chartbot-agent-run", CONVERSATION = "chartbot-agent-conversation";
+  const SAVED = "chartbot-agent-run", CONVERSATION = "chartbot-agent-conversation", CODE = "chartbot-agent-code";
   const LABELS = { running: "Working", waiting_approval: "Needs you", completed: "Done", stopped: "Stopped", failed: "Failed", interrupted: "Paused" };
   let photos = true;
   const form = $("agentForm"), input = $("agentTask"), startBtn = $("agentStart"), stopBtn = $("agentStop");
@@ -13,8 +13,8 @@ document.addEventListener("DOMContentLoaded", () => {
   $("conversation").classList.add("hidden"); document.querySelector(".composer-area").classList.add("hidden"); $("agentPage").classList.remove("hidden");
   document.querySelector(".crumb").lastChild.textContent = " Agent Mode"; $("agentNav").setAttribute("aria-current", "page");
 
-  async function api(path, body) {
-    const response = await fetch(`/api/agent/runs${path}`, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  async function api(path, body, headers = {}) {
+    const response = await fetch(`/api/agent/runs${path}`, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error(typeof data.detail === "string" ? data.detail : "Something went wrong. Please try again."), { status: response.status });
     return data;
@@ -187,20 +187,27 @@ document.addEventListener("DOMContentLoaded", () => {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const task = input.value.trim(); if (task.length < 3 || startBtn.disabled) return;
+    const code = $("agentCodeBox").classList.contains("hidden") ? "" : $("agentCode").value.trim();
     setBusy(true); $("agentError").textContent = "";
     try {
-      const run = await api("", { task, conversation_id: conversationId() });
+      const run = await api("", { task, conversation_id: conversationId() }, code ? { "X-Agent-Code": code } : {});
+      if (code) sessionStorage.setItem(CODE, code);
       reset(); runId = run.run_id; sessionStorage.setItem(SAVED, runId); $("agentTaskShown").textContent = run.task; follow();
-    } catch (error) { setBusy(false); $("agentError").textContent = error.message; }
+    } catch (error) {
+      setBusy(false); $("agentError").textContent = error.message;
+      if (error.status === 401) { sessionStorage.removeItem(CODE); $("agentCode").focus(); }
+    }
   });
   input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
   stopBtn.addEventListener("click", async () => { stopBtn.disabled = true; $("agentActivity").textContent = "Stopping…"; try { await api(`/${runId}/stop`, {}); } catch (error) { $("agentError").textContent = error.message; stopBtn.disabled = false; } });
   document.querySelectorAll("[data-task]").forEach(button => button.addEventListener("click", () => { input.value = button.dataset.task; input.focus(); }));
 
   fetch("/api/health").then(r => r.json()).then(health => { photos = health.agent_mode?.photos !== false; if (health.agent_mode?.window) $("agentIntro").querySelector(".welcome-copy").textContent = "It asks for control, opens a browser window on this computer and does the steps while you watch. At the payment page it stops, and you take over."; if (!health.agent_mode?.available) { startBtn.disabled = true; $("agentError").textContent = health.agent_mode?.reason || ""; } }).catch(() => {});
-  // In a window on the user's own computer the agent takes any website task, so the examples show that too.
+  // In a window on the user's own computer the agent takes any website task. On a public server that needs the access code.
   fetch("/api/health").then(r => r.json()).then(health => {
-    if (!health.agent_mode?.any_task) return;
+    const locked = Boolean(health.agent_mode?.access_code);
+    if (!health.agent_mode?.any_task && !locked) return;
+    if (locked) { $("agentCodeBox").classList.remove("hidden"); $("agentCode").value = sessionStorage.getItem(CODE) || ""; }
     input.placeholder = "Describe any task that can be done on a website…";
     for (const [name, task] of [["Compare laptops under ₹60,000", "Find three laptops under ₹60,000, compare their prices and main features, and recommend one."],
       ["Research a topic", "Read the Wikipedia pages about solar power and wind power in India and tell me which has more installed capacity."],

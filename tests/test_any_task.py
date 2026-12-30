@@ -5,7 +5,7 @@ import json
 import pytest
 
 from app import main
-from app.agent import found_events
+from app.agent import found_events, task_runs
 from app.browser.session import any_task
 from fastapi.testclient import TestClient
 from tests.test_agent import call, demo_day  # noqa: F401 (demo_day is a fixture)
@@ -89,3 +89,49 @@ def test_only_in_a_window_and_never_on_a_public_server(monkeypatch):
     assert not any_task()
     monkeypatch.delenv("BROWSER_ALLOWED_SITES"), monkeypatch.setenv("PUBLIC_URL", "https://x.example")
     assert not any_task()
+
+
+def on_a_server(monkeypatch, tasks, code="open-sesame-1"):
+    monkeypatch.setenv("PUBLIC_URL", "https://x.example")
+    monkeypatch.setenv("AGENT_ACCESS_CODE", code)
+    monkeypatch.setattr(main, "task_runner", tasks)
+    monkeypatch.setattr("app.core.auth.time.sleep", lambda _: None)
+    client = TestClient(main.app)
+
+    def start(task, code=None, conversation="00000000-0000-4000-8000-000000000001"):
+        return client.post("/api/agent/runs", json={"task": task, "conversation_id": conversation}, headers={"X-Agent-Code": code} if code else {})
+    return client, start
+
+
+def test_on_a_server_a_general_task_needs_the_code(runner, site, monkeypatch):
+    tasks, model = runner(plan(), call("browser_navigate", url=f"{site}/solar"), call("take_note", text="Solar: 140 GW in 2026."), done("Solar has 140 GW."))
+    client, start = on_a_server(monkeypatch, tasks)
+    assert client.get("/api/health").json()["agent_mode"]["access_code"] is True
+    refused, wrong = start("Compare solar and wind power"), start("Compare solar and wind power", "open-sesame-2")
+    assert (refused.status_code, wrong.status_code) == (401, 401) and "access code" in refused.json()["detail"] and not model.requests
+    answer = start("Compare solar and wind power", "open-sesame-1")
+    assert answer.status_code == 200 and "open-sesame" not in answer.text
+    view = wait(tasks, tasks.get(answer.json()["run_id"]))
+    assert view["general"] and view["completed"]
+    sent = json.dumps([m["content"] for r in model.requests for m in r])
+    assert "duckduckgo" not in sent and "search engines refuse this browser" in sent and "open-sesame" not in sent
+
+
+def test_only_the_general_task_leaves_the_list_of_event_websites(runner, site, monkeypatch):
+    opened = []
+    real = task_runs.BrowserSession
+    monkeypatch.setattr(task_runs, "BrowserSession", lambda url, allowed=None: opened.append(allowed) or real(url, allowed))
+    tasks, _ = runner(plan(), done("One."), plan(), done("Two."))
+    _, start = on_a_server(monkeypatch, tasks)
+    for task, code in (("Find AI events in Chennai", None), ("Find a laptop", "open-sesame-1")):
+        wait(tasks, tasks.get(start(task, code).json()["run_id"]))
+    assert opened == [None, []]  # None: the server's own list
+    assert start("And a cheaper one?").status_code == 401  # a follow-up does not carry the code over
+
+
+def test_without_a_proper_code_the_server_works_as_before(runner, site, monkeypatch):
+    tasks, _ = runner(plan(), done("One."))
+    client, start = on_a_server(monkeypatch, tasks, code="short")
+    assert client.get("/api/health").json()["agent_mode"]["access_code"] is False
+    answer = start("Find a laptop", "short")
+    assert answer.status_code == 200 and not wait(tasks, tasks.get(answer.json()["run_id"]))["general"]

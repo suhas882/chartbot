@@ -146,7 +146,7 @@ def window_mode() -> bool:
 
 
 def any_task() -> bool:
-    """Take on tasks that are not about events? Only in a window the user is watching. Search engines also refuse hidden browsers."""
+    """Take on tasks that are not about events, from anyone? Only in a window the user is watching. Elsewhere that takes the access code."""
     return window_mode() and not allowed_sites_from_env()
 
 

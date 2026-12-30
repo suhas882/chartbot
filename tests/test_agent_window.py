@@ -17,8 +17,8 @@ def window(monkeypatch):
     made = []
 
     class Session(BrowserSession):
-        def __init__(self, own_url=""):
-            super().__init__(own_url, window=True)
+        def __init__(self, own_url="", allowed_sites=None):
+            super().__init__(own_url, allowed_sites, window=True)
             made.append(self)
 
         def _open_window(self):

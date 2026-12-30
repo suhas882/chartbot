@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from typing import Dict, Any, List, Literal, Optional
 from uuid import UUID, uuid4
-from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, Form, Request, Response
+from fastapi import Header, Depends, FastAPI, UploadFile, File, HTTPException, Form, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
@@ -20,12 +20,12 @@ from app.agent.permissions import gatekeeper
 from app.agent.router import AgentRouter
 from app.agent.event_agent import EventAgent
 from app.browser.session import any_task, light_pages, window_mode
-from app.agent.task_runs import RunProblem, TaskRun, TaskRunner
+from app.agent.task_runs import CodeNeeded, RunProblem, TaskRun, TaskRunner
 from app.mcp_server import MCP_PATH, McpEndpoint
 from app.core.cloud_llm import ToolCallingClient
 from app.core.db_security import DatabaseSecurityEngine
 from app.core.event_db import DB_PATH
-from app.core.auth import require_admin
+from app.core.auth import agent_code, knows_agent_code, require_admin
 from app.core import checkout
 from app.core.reservations import MAX_QUANTITY, apply_holds
 from app.core.files import safe_document_path
@@ -45,7 +45,7 @@ mcp_endpoint = McpEndpoint(router.event_db)
 
 app = FastAPI(
     title="Chartbot",
-    description="Local India event assistant with live ticket, seat, schedule, venue, and event-link data.",
+    description="Assistant that answers questions, books event seats and does tasks on websites.",
     version="2.0.0",
     lifespan=mcp_endpoint.lifespan,
 )
@@ -151,7 +151,7 @@ def get_health() -> Dict[str, Any]:
             "recent_errors": agent.last_errors,
             "cloud": bool(agent.client and agent.client.is_cloud)
         },
-        "agent_mode": {"available": not task_runner.available, "reason": task_runner.available, "photos": not light_pages(), "window": window_mode(), "any_task": any_task()},
+        "agent_mode": {"available": not task_runner.available, "reason": task_runner.available, "photos": not light_pages(), "window": window_mode(), "any_task": any_task(), "access_code": bool(agent_code()) and not any_task()},
         "llm_engine": {
             "target_model": DEFAULT_LLM_MODEL,
             "ollama_available": ollama_info["available"],
@@ -371,9 +371,12 @@ def _find_run(run_id: UUID) -> TaskRun:
     return run
 
 @app.post("/api/agent/runs")
-def start_task(body: TaskRequest, request: Request) -> Dict[str, Any]:
+def start_task(body: TaskRequest, request: Request, x_agent_code: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    any_website = knows_agent_code(x_agent_code)
     try:
-        run = task_runner.start(body.task, str(body.conversation_id), _own_url(request))
+        run = task_runner.start(body.task, str(body.conversation_id), _own_url(request), any_website)
+    except CodeNeeded as e:
+        raise HTTPException(status_code=401, detail=str(e))
     except RunProblem as e:
         raise HTTPException(status_code=409, detail=str(e))
     return task_runner.view(run)

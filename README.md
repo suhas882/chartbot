@@ -1,4 +1,4 @@
-# Chartbot — India Event & Ticket Assistant
+# Chartbot — AI Assistant with a Browser Agent
 
 > A local FastAPI prototype for natural-language questions about events, tickets, seat details, schedules, Indian venues, and booking links. Ollama with the configured Llama model interprets and phrases queries; SQLite supplies the event facts.
 

@@ -49,8 +49,9 @@ CATEGORIES = {
 }
 
 
-HELP_TEXT = ("I couldn't answer that one. I can help with events across India: dates, venues, tickets, seats, "
-             "budgets and demo reservations. Try “What events are coming up?”")
+HELP_TEXT = ("I couldn't answer that one. In this chat I can help with events across India: dates, venues, tickets, seats, "
+             "budgets and demo reservations. Try “What events are coming up?” "
+             "For a task on another website, open Agent Mode.")
 
 
 class EventAgent:
