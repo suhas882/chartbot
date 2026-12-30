@@ -141,6 +141,23 @@ def test_a_public_server_keeps_to_event_sites_by_default(monkeypatch):
     assert session.allowed_sites_from_env() == []
 
 
+def test_light_pages_leave_out_other_websites_scripts(site, monkeypatch):
+    seen = {}
+    for choice in ("off", "on"):
+        monkeypatch.setenv("BROWSER_LIGHT", choice)
+        for own in (site, "http://127.0.0.1:9"):
+            b = BrowserSession(own)
+            b._light = session.light_pages()
+            route = type("R", (), {"abort": lambda s: seen.update({(choice, own): "blocked"}), "continue_": lambda s: seen.update({(choice, own): "loaded"})})()
+            route.request = type("Q", (), {"resource_type": "script", "url": f"{site}/app.js", "method": "GET", "is_navigation_request": lambda s: False})()
+            b._filter(route)
+    assert seen == {("off", site): "loaded", ("off", "http://127.0.0.1:9"): "loaded", ("on", site): "loaded", ("on", "http://127.0.0.1:9"): "blocked"}
+    monkeypatch.setattr(session, "free_memory_mb", lambda: 40)
+    b._light = False
+    b._filter(route)
+    assert seen["on", "http://127.0.0.1:9"] == "blocked"
+
+
 def test_api_keys_and_low_memory(monkeypatch, site):
     assert not any("KEY" in name or "TOKEN" in name for name in session.PASSED_ON)
     monkeypatch.setattr(session, "free_memory_mb", lambda: 50)

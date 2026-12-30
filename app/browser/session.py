@@ -22,7 +22,8 @@ NAVIGATION_MS, ACTION_MS, SETTLE_MS = 20_000, 5_000, 2_500
 MAX_ELEMENTS = 70
 # Running out of memory would take the whole site down, so the browser gives way first. It needs 220 MB or more.
 MIN_FREE_MB = int(os.getenv("AGENT_MIN_FREE_MB", "300"))
-KEEP_FREE_MB = 70  # checked again before each page
+KEEP_FREE_MB = 90  # checked again before each page and each file it loads
+SMALL_SERVER_MB = 1000
 PASSED_ON = ("PATH", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "LOCALAPPDATA", "LANG", "PLAYWRIGHT_BROWSERS_PATH")
 
 
@@ -111,6 +112,18 @@ OBSERVE_JS = r"""([limit, turn]) => {
     start: scrollY / Math.max(document.documentElement.scrollHeight, 1),
   };
 }"""
+
+
+def light_pages() -> bool:
+    """Load other websites without their scripts and images? That cuts the browser's memory from about 500 MB to 120 MB on heavy sites."""
+    choice = os.getenv("BROWSER_LIGHT", "auto").strip().lower()
+    if choice in ("on", "off"):
+        return choice == "on"
+    try:
+        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+    except OSError:
+        return False
+    return limit != "max" and int(limit) // 1_000_000 < SMALL_SERVER_MB
 
 
 def free_memory_mb() -> Optional[int]:
@@ -215,6 +228,7 @@ class BrowserSession:
                                                   timezone_id="Asia/Kolkata", service_workers="block")
         self._context.set_default_timeout(ACTION_MS)
         self._context.set_default_navigation_timeout(NAVIGATION_MS)
+        self._light = light_pages()
         self._context.route("**/*", self._filter)
         self._context.on("page", self._use_page)
         self._context.new_page()
@@ -228,8 +242,10 @@ class BrowserSession:
 
     def _filter(self, route) -> None:
         request = route.request
-        if request.resource_type in ("media", "font"):
+        if request.resource_type in ("media", "font") or self._light and request.resource_type in ("script", "image") and not self.is_own(request.url):
             return route.abort()
+        if not request.is_navigation_request() and (free_memory_mb() or KEEP_FREE_MB) < KEEP_FREE_MB:
+            return route.abort()  # an incomplete page is better than a server that runs out of memory
         # Second line of defence: a page cannot submit a form unless the user approved that action.
         if request.is_navigation_request() and request.method != "GET" and not self._form_allowed:
             self._form_blocked = True

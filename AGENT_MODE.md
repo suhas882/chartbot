@@ -130,7 +130,7 @@ but small models are slow and often choose badly.
 
 The Dockerfile installs Chromium and its system libraries, so a normal deploy is enough.
 
-- **Memory:** on Windows, the app used about 180 MB and the browser about 220 MB more. A 512 MB instance is too small to be safe, so use one with 1 GB or more. On a smaller one the chat still works, and Agent Mode says that memory is short.
+- **Memory:** on Windows, the app used about 180 MB and the browser about 220 MB more. Heavy sites needed over 500 MB, which restarted a 512 MB instance in a live test. Below 1 GB, other websites are therefore opened without their scripts and images, which needs about 120 MB for the pages. Their events, text and links still work, but menus and filters that need scripts do not. Use 1 GB or more for complete pages.
 - **Storage:** checkpoints are lost on each deploy unless `/app/data` is on a persistent disk.
 - **Groq's free limits** are per minute. The agent waits and shows that it is waiting. A Gemini key as backup makes tasks faster.
 
@@ -140,6 +140,7 @@ The Dockerfile installs Chromium and its system libraries, so a normal deploy is
 | `BROWSER_ALLOWED_SITES` | event websites on a public server, any public website on your computer | Websites the agent may open, such as `allevents.in,eventbrite.*`. `*` allows all, but then any visitor can send your server to any website |
 | `AGENT_TASKS_PER_HOUR` | `30` | Limit for all visitors together |
 | `AGENT_MAX_MINUTES` | `10` | Time limit of one task. Slow local models may need more |
+| `BROWSER_LIGHT` | `auto` | `on` loads other websites without their scripts and images, `off` loads everything. `auto` means on below 1 GB of memory |
 | `AGENT_MIN_FREE_MB` | `300` | Free memory needed to open the browser |
 | `MCP_SERVER_URLS` | none | More MCP servers |
 
