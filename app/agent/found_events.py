@@ -163,7 +163,12 @@ def by_date(events: List[Dict[str, Any]], today: str) -> List[List[Dict[str, Any
 
 
 def named_in(events: List[Dict[str, Any]], answer: str) -> List[Dict[str, Any]]:
-    return [e for e in events if e["name"][:40].lower() in answer.lower()]
+    """Events whose name is in the answer, however its dashes, quotes and spaces were written."""
+    def plain(text):
+        return re.sub(r"[\W_]+", " ", text.lower()).strip()
+    text = f" {plain(answer)} "
+    names = [(e, plain(e["name"])) for e in events]
+    return [e for e, name in names if name and (f" {name[:40]}" if len(name) > 40 else f" {name} ") in text]
 
 
 def earlier_than_named(events: List[Dict[str, Any]], answer: str, today: str) -> List[Dict[str, Any]]:

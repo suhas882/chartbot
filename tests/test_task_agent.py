@@ -137,7 +137,7 @@ def test_a_later_event_is_not_called_the_first(runner, site):
     task = "Which event starts first?"
     tasks, model = runner(plan(), call("browser_navigate", url=f"{site}/list"), done("AI Builders Day starts first."), done("Robot Night starts first."))
     view = wait(tasks, go(tasks, site, task))
-    assert view["answer"] == "Robot Night starts first." and view["completed"] and not view["warnings"]
+    assert view["answer"] == f"Robot Night starts first.\n\n- [Robot Night]({site}/robots)" and view["completed"] and not view["warnings"]
     asked = model.requests[2][-1]["content"].split("EARLIEST UPCOMING")[1]
     assert asked.index("Robot Night") < asked.index("AI Builders Day") and "Old Fair" not in asked.split("LAST RESULT")[0]
 
@@ -152,8 +152,30 @@ def test_a_link_mistake_does_not_use_up_the_look_for_earlier_events(runner, site
     tasks, model = runner(plan(), call("browser_navigate", url=f"{site}/list"), done("Robot Night is first: https://made.up/robots"),
                           done("AI Builders Day starts first."), done("Robot Night starts first."))
     view = wait(tasks, go(tasks, site, "Which event starts first?"))
-    assert view["answer"] == "Robot Night starts first." and view["completed"] and not view["warnings"]
+    assert view["answer"] == f"Robot Night starts first.\n\n- [Robot Night]({site}/robots)" and view["completed"] and not view["warnings"]
     assert "Your answer was:\nRobot Night is first" in model.requests[3][-1]["content"]
+
+
+def test_the_answer_is_tidy():
+    base = {"date": "2026-12-30", "price": None, "source": "allevents.in"}
+    events = [{**base, "id": "E5", "name": "Crack with Us- MIND YOUR BUSINESS", "url": "https://allevents.in/b/crack/37000310"},
+              {**base, "id": "E52", "name": "Robot Night", "url": "https://allevents.in/b/robot/47000310"}]
+    text = task_graph._tidy("First is **E5: Crack with Us – MIND YOUR BUSINESS** on 2026‑12‑30, then *Robot Night* (E52): https://allevents.in/b/robot/47000310.", events)
+    assert text == ("First is **Crack with Us – MIND YOUR BUSINESS** on 2026-12-30, then Robot Night: [Open on allevents.in](https://allevents.in/b/robot/47000310)."
+                    "\n\n- [Crack with Us- MIND YOUR BUSINESS](https://allevents.in/b/crack/37000310)")
+    assert task_graph._tidy("Seat E5 is free.", events) == "Seat E5 is free." and found_events.named_in(events, "Robot Nights") == []
+    for words, aloud in {"It is on 6 January - wait, there is an earlier one.": True, "Wait, no.": True, "Hmm, maybe": True, "Join the wait list.": False,
+                         "You may have to wait, as it is busy.": False, "Tickets: let me know": False}.items():
+        assert bool(task_graph.RAMBLING.search(words)) == aloud, words
+
+
+def test_an_answer_that_thinks_aloud_is_written_again(runner, site):
+    tasks, _ = runner(plan(), call("browser_navigate", url=f"{site}/list"), done("AI Builders Day - wait, Robot Night."), done("Robot Night fits."))
+    view = wait(tasks, go(tasks, site))
+    assert view["answer"].startswith("Robot Night fits.") and f"[Robot Night]({site}/robots)" in view["answer"] and view["completed"]
+    tasks, _ = runner(plan(), call("browser_navigate", url=f"{site}/list"), *[done("Old - wait, new.")] * 4)
+    view = wait(tasks, go(tasks, site))
+    assert view["completed"] and not view["warnings"]
 
 
 def test_a_miscopied_event_link_is_put_right():
@@ -283,7 +305,7 @@ def test_going_in_circles_after_comparing_ends_in_an_answer(runner, site):
     read = call("browser_read_page")
     tasks, model = runner(plan(), call("browser_navigate", url=f"{site}/list"), call("compare_events"), read, read, read, say(""), say("AI Builders Day fits."))
     view = wait(tasks, go(tasks, site))
-    assert view["answer"] == "AI Builders Day fits." and model.offered == []  # a plain text answer is enough at the end
+    assert view["answer"] == "AI Builders Day fits.\n\n- [AI Builders Day](https://city.test/event)" and model.offered == []  # a plain text answer is enough at the end
 
 
 def test_the_model_is_told_what_a_click_selected_or_undid(runner, site):
@@ -344,7 +366,7 @@ def test_invented_prices_links_and_bookings_are_sent_back(runner, site):
     tasks, model = runner(plan(), call("browser_navigate", url=f"{site}/list"),
                           done("I've booked it for ₹4,321: https://made-up.example/x"), done("AI Builders Day costs ₹799."))
     view = wait(tasks, go(tasks, site))
-    assert view["answer"] == "AI Builders Day costs ₹799." and view["completed"]
+    assert view["answer"] == "AI Builders Day costs ₹799.\n\n- [AI Builders Day](https://city.test/event)" and view["completed"]
     sent_back = model.requests[-1][-1]["content"]
     assert "₹4,321" in sent_back and "made-up.example" in sent_back and "no approved action did that" in sent_back
 
