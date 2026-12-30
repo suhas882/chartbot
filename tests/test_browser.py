@@ -166,6 +166,19 @@ def test_light_pages_leave_out_other_websites_scripts(site, monkeypatch):
     assert seen["on", "http://127.0.0.1:9"] == "blocked"
 
 
+def test_the_browser_restarts_when_memory_runs_low(site, monkeypatch):
+    b = BrowserSession(site)
+    b.navigate(site)
+    b._run(lambda: b._context.add_cookies([{"name": "visitor", "value": "7", "url": site}]))
+    old = b._browser
+    # Low while the old browser runs. It comes back a moment after the browser is closed.
+    after_closing = iter([110, 200])
+    monkeypatch.setattr(session, "free_memory_mb", lambda: 100 if b._browser is old else next(after_closing, 400))
+    assert b.navigate(f"{site}/list")["title"] == "All events"
+    assert b._browser is not old and b._run(lambda: b._context.cookies())[0]["value"] == "7"
+    b.close()
+
+
 def test_api_keys_and_low_memory(monkeypatch, site):
     assert not any("KEY" in name or "TOKEN" in name for name in session.PASSED_ON)
     monkeypatch.setattr(session, "free_memory_mb", lambda: 50)

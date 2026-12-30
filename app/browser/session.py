@@ -8,6 +8,7 @@ import hashlib
 import io
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as WorkerTimeout
 from pathlib import Path
@@ -21,8 +22,9 @@ VIEWPORT = {"width": 1100, "height": 720}
 NAVIGATION_MS, ACTION_MS, SETTLE_MS = 20_000, 5_000, 2_500
 MAX_ELEMENTS = 70
 # Running out of memory would take the whole site down, so the browser gives way first. It needs 220 MB or more.
-MIN_FREE_MB = int(os.getenv("AGENT_MIN_FREE_MB", "300"))
-KEEP_FREE_MB = 90  # checked again before each page and each file it loads
+MIN_FREE_MB = int(os.getenv("AGENT_MIN_FREE_MB", "0"))  # 0 means 240 for light pages and 300 for complete ones
+RESTART_BELOW_MB = 130  # the browser grows with every page, so below this it is restarted before the next one
+KEEP_FREE_MB = 90  # below this, a page's remaining files are not loaded
 SMALL_SERVER_MB = 1000
 PASSED_ON = ("PATH", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "LOCALAPPDATA", "LANG", "PLAYWRIGHT_BROWSERS_PATH")
 
@@ -141,12 +143,18 @@ def free_memory_mb() -> Optional[int]:
         return None
 
 
+def _short_of(megabytes: int) -> bool:
+    free = free_memory_mb()
+    return free is not None and free < megabytes
+
+
 class BrowserSession:
     def __init__(self, own_url: str = "", allowed_sites: Optional[List[str]] = None):
         self.own_url = own_url.rstrip("/")
         self._allowed_sites = allowed_sites_from_env() if allowed_sites is None else allowed_sites
         self._worker = ThreadPoolExecutor(1, thread_name_prefix="agent-browser")
         self._playwright = self._browser = self._context = self._page = self._proxy = None
+        self._kept: Optional[Dict[str, Any]] = None
         self._old_pages: List[Any] = []
         self._seen: Dict[int, Dict[str, Any]] = {}
         self._form_allowed = False
@@ -209,9 +217,14 @@ class BrowserSession:
             raise BrowserError(f"The browser is closed ({e}).") from None
 
     def _start(self) -> None:
-        free = free_memory_mb()
-        if free is not None and free < MIN_FREE_MB:
-            raise BrowserError(f"This server does not have enough memory to open a browser ({free} MB free, {MIN_FREE_MB} MB needed).")
+        self._light = light_pages()
+        needed = MIN_FREE_MB or (240 if self._light else 300)
+        for _ in range(20):  # memory of a browser that was just closed takes a moment to come back
+            if not _short_of(needed):
+                break
+            time.sleep(0.25)
+        else:
+            raise BrowserError(f"This server does not have enough memory to open a browser ({free_memory_mb()} MB free, {needed} MB needed).")
         from playwright.sync_api import sync_playwright
         own = urlsplit(self.own_url)
         local = own.hostname in ("127.0.0.1", "localhost")
@@ -226,10 +239,9 @@ class BrowserSession:
                   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
         )
         self._context = self._browser.new_context(viewport=VIEWPORT, accept_downloads=False, locale="en-IN",
-                                                  timezone_id="Asia/Kolkata", service_workers="block")
+                                                  timezone_id="Asia/Kolkata", service_workers="block", storage_state=self._kept)
         self._context.set_default_timeout(ACTION_MS)
         self._context.set_default_navigation_timeout(NAVIGATION_MS)
-        self._light = light_pages()
         self._context.route("**/*", self._filter)
         self._context.on("page", self._use_page)
         self._context.new_page()
@@ -245,7 +257,7 @@ class BrowserSession:
         request = route.request
         if request.resource_type in ("media", "font") or self._light and request.resource_type in ("script", "image") and not self.is_own(request.url):
             return route.abort()
-        if not request.is_navigation_request() and (free_memory_mb() or KEEP_FREE_MB) < KEEP_FREE_MB:
+        if not request.is_navigation_request() and _short_of(KEEP_FREE_MB):
             return route.abort()  # an incomplete page is better than a server that runs out of memory
         # Second line of defence: a page cannot submit a form unless the user approved that action.
         if request.is_navigation_request() and request.method != "GET" and not self._form_allowed:
@@ -275,15 +287,15 @@ class BrowserSession:
     def _navigate(self, url: str) -> Dict[str, Any]:
         from playwright.sync_api import Error as PlaywrightError
         url = self._check_url(url)
+        if self._page is not None and _short_of(RESTART_BELOW_MB):
+            self._kept = self._context.storage_state()  # cookies, so that websites still know this visitor
+            self._close()
         if self._page is None:
             try:
                 self._start()
             except Exception:
                 self._close()
                 raise
-        elif (free_memory_mb() or KEEP_FREE_MB) < KEEP_FREE_MB:
-            self._close()
-            raise BrowserError("The browser was closed because this server is almost out of memory.")
         for attempt in (1, 2):  # one retry, since a first connection may fail for a passing reason
             try:
                 response = self._page.goto(url, wait_until="domcontentloaded")

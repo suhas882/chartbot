@@ -83,7 +83,7 @@ approved it, nothing is pressed. Failed page loads are tried twice.
 - On a public server the agent keeps to a list of event websites, unless you change it.
 - One task at a time, and 30 tasks per hour.
 - API keys are not passed to the browser. Downloads are off.
-- The browser does not open when memory is short.
+- When memory runs low, the browser restarts before the next page and keeps its cookies. It does not open at all when there is too little.
 
 ## Approval
 
@@ -141,7 +141,7 @@ The Dockerfile installs Chromium and its system libraries, so a normal deploy is
 | `AGENT_TASKS_PER_HOUR` | `30` | Limit for all visitors together |
 | `AGENT_MAX_MINUTES` | `10` | Time limit of one task. Slow local models may need more |
 | `BROWSER_LIGHT` | `auto` | `on` loads other websites without their scripts and images, `off` loads everything. `auto` means on below 1 GB of memory |
-| `AGENT_MIN_FREE_MB` | `300` | Free memory needed to open the browser |
+| `AGENT_MIN_FREE_MB` | `240` for light pages, `300` for complete ones | Free memory needed to open the browser |
 | `MCP_SERVER_URLS` | none | More MCP servers |
 
 ## Tests
