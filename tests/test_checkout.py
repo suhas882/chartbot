@@ -100,6 +100,18 @@ def test_pages_are_served(client, path):
     assert response.status_code == 200 and "paymentPage" in response.text and "no-store" in response.headers["cache-control"]
 
 
+def test_a_seat_link_with_only_a_name(client):
+    def goes_to(link):
+        response = client.get(link, follow_redirects=False)
+        return response.headers["location"] if response.status_code == 307 else response.status_code
+    neon = f"/seats?event_id=2&schedule_id={NEON}"
+    assert goes_to("/seats?event=Neon%20Nights") == goes_to("/seats?event=Neon+Nights+Mumbai") == neon and goes_to(neon) == 200
+    assert goes_to("/seats?event=Global+AI+%26+Tech+Summit") == 200  # two cities, so the user chooses
+    assert [p["city"] for p in client.get("/api/seat-pages?event=Global AI Tech Summit").json()] == ["Bengaluru", "Hyderabad"]
+    assert goes_to("/seats?event=Global+AI+Tech+Summit&city=Bangalore") == "/seats?event_id=1&schedule_id=1"
+    assert goes_to("/seats?event=Something+else") == 200 and len(client.get("/api/seat-pages?event=Something else").json()) == 6
+
+
 # ---- Booking from the chat ----
 
 def ask(client, message, conversation=None):

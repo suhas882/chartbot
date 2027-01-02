@@ -6,7 +6,7 @@ from fastapi import Header, Depends, FastAPI, UploadFile, File, HTTPException, F
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.config import (
@@ -24,6 +24,7 @@ from app.agent.task_runs import CodeNeeded, RunProblem, TaskRun, TaskRunner
 from app.mcp_server import MCP_PATH, McpEndpoint
 from app.core.cloud_llm import ToolCallingClient
 from app.core.db_security import DatabaseSecurityEngine
+from app.agent.found_events import cities_in
 from app.core.event_db import DB_PATH
 from app.core.auth import agent_code, knows_agent_code, require_admin
 from app.core import checkout
@@ -192,6 +193,21 @@ def list_events() -> List[Dict[str, Any]]:
         """
     )
     return res.get("data", [])
+
+@app.get("/api/seat-pages")
+def find_seat_pages(event: str = "", city: str = "") -> List[Dict[str, Any]]:
+    """Seat pages of the demo events, narrowed down to the event and city if they are recognised."""
+    sessions = DatabaseSecurityEngine.execute_safe_query(
+        DB_PATH,
+        """SELECT e.event_id, e.name, s.schedule_id, s.event_date, l.city FROM events e
+           JOIN event_schedules s ON e.event_id = s.event_id
+           JOIN event_locations l ON s.location_id = l.location_id
+           ORDER BY s.event_date"""
+    ).get("data", [])
+    name = router.event_db.find_event_name(event[:200])
+    found = [s for s in sessions if s["name"] == name] or sessions
+    cities = cities_in(f"{city[:100]} {event[:200]}")
+    return [s for s in found if s["city"].lower() in cities] or found
 
 @app.get("/api/seats-page")
 def get_seats_page(event_id: int, schedule_id: int) -> Dict[str, Any]:
@@ -532,10 +548,18 @@ if not FRONTEND_DIR.exists():
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 @app.get("/seats")
+def serve_seat_page(event: str = "", city: str = "", event_id: str = "", schedule_id: str = ""):
+    """The seat selection view. A link that only names the event leads to its seats, unless the event has several dates."""
+    if event and not (event_id and schedule_id) and router.event_db.find_event_name(event[:200]):
+        pages = find_seat_pages(event, city)
+        if len(pages) == 1:
+            return RedirectResponse(f"/seats?event_id={int(pages[0]['event_id'])}&schedule_id={int(pages[0]['schedule_id'])}")
+    return serve_booking_page()
+
 @app.get("/payment")
 @app.get("/agent")
 def serve_booking_page():
-    """Serve the seat selection, demo payment and Agent Mode views."""
+    """Serve the page that holds the seat selection, demo payment and Agent Mode views."""
     return FileResponse(FRONTEND_DIR / "index.html")
 @app.get("/")
 def serve_index():

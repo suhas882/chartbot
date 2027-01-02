@@ -68,7 +68,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const eventId = Number(params.get("event_id")), scheduleId = Number(params.get("schedule_id"));
     showPage("seatPage"); picked.clear(); updateBar();
     try {
-      if (!eventId || !scheduleId) throw new Error("Open an event’s booking link from the chat.");
+      if (!eventId || !scheduleId) { // the link does not say which date is meant, so let the user choose
+        const pages = await api(`/api/seat-pages?event=${encodeURIComponent(params.get("event") || "")}&city=${encodeURIComponent(params.get("city") || "")}`);
+        $("seatEventName").textContent = "Choose an event."; $("seatEventMeta").textContent = "Its seats open next.";
+        document.querySelector("#seatPage .seat-panel").classList.add("hidden"); document.querySelector("#seatPage .ticket-panel strong").textContent = "Events and dates"; document.querySelector("#seatPage .ticket-panel small").textContent = "From the demo catalogue";
+        $("ticketOptions").replaceChildren(...pages.map(p => {
+          const link = make("a", "ticket-option"); link.href = `/seats?event_id=${p.event_id}&schedule_id=${p.schedule_id}`; link.style.cssText = "display:block;color:inherit;text-decoration:none";
+          link.append(make("strong", "", p.name), make("small", "", ` ${p.city} · ${p.event_date}`)); return link;
+        }));
+        return;
+      }
       // Coming back from the payment page frees the seats held there.
       const earlier = sessionStorage.getItem(PENDING);
       if (earlier) { await api(`/api/checkout/${earlier}/release`, {}).catch(() => {}); sessionStorage.removeItem(PENDING); }
