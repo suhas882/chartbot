@@ -106,6 +106,7 @@ ON_PAGE = {"browser_read_page", "browser_screenshot", "browser_click", "browser_
 WITH_EVENTS = {"compare_events", "calculate_budget"}
 PAGE_ACTIONS = {"browser_navigate", "browser_click", "browser_type", "browser_scroll"}
 ABOUT_CHARTBOT = re.compile(r"\b(?:chartbot|demo|catalogue|catalog)\b", re.IGNORECASE)
+NOT_OURS = re.compile(r"(?:https?://)?(?:www\.)?chartbot\.[a-z]", re.IGNORECASE)  # models guess this address for Chartbot's own site
 LABELS = {
     "browser_navigate": "Opening a website", "browser_read_page": "Reading the page", "browser_screenshot": "Looking at the page",
     "browser_click": "Clicking", "browser_type": "Filling in a field", "browser_scroll": "Scrolling",
@@ -213,6 +214,9 @@ class Toolbox:
     # ---- Browser ----
 
     def _navigate(self, url: str) -> Any:
+        own = self._ctx.browser.own_url
+        if NOT_OURS.match(url.strip()) and not self._ctx.browser.is_own(url) and not re.search(r"\bchartbot\.[a-z]", self._state["task"], re.IGNORECASE):
+            raise ValueError(f"That website belongs to another company. Chartbot's own website is {own}. Get the link of a seat page from search_events or get_ticket_options.")
         other = "" if self.general else found_events.wrong_city(url, f"{self._state['task']}\n{self._state.get('background') or ''}")
         if other:
             raise ValueError(f"That page lists events in {other.title()}, which the user did not ask for. Open the page for the user's own city.")

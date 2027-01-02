@@ -157,6 +157,19 @@ def test_a_link_mistake_does_not_use_up_the_look_for_earlier_events(runner, site
     assert "Your answer was:\nRobot Night is first" in model.requests[3][-1]["content"]
 
 
+def test_chartbot_means_this_site_and_not_another_company(runner, site):
+    tasks, model = runner(plan(), call("browser_navigate", url="https://chartbot.com/seats?event=Neon%20Nights"), call("browser_navigate", url=f"{site}/plain"), done("Opened."))
+    view = wait(tasks, go(tasks, site, "On Chartbot's own site, open the seat page for Neon Nights"))
+    assert f"Chartbot's own website is {site}" in model.requests[1][0]["content"]
+    assert "belongs to another company" in json.dumps(view["events"]) and view["page_url"] == f"{site}/plain"
+
+
+def test_tool_names_stay_out_of_the_answer():
+    for text, tidy in (("All information was retrieved from Chartbot’s demo catalogue via the `mcp_get_ticket_options` tool.", "All information was retrieved from Chartbot’s demo catalogue."),
+                       ("Using mcp_search_events: 8 seats.", "8 seats."), ("mcp_get_best_seats says 8 seats are free.", "Chartbot’s demo catalogue says 8 seats are free.")):
+        assert task_graph._tidy(text, []) == tidy
+
+
 def test_the_answer_is_tidy():
     base = {"date": "2026-12-30", "price": None, "source": "allevents.in"}
     events = [{**base, "id": "E5", "name": "Crack with Us- MIND YOUR BUSINESS", "url": "https://allevents.in/b/crack/37000310"},
