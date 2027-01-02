@@ -5,7 +5,7 @@ presses and clicks count. So a website cannot give the agent a task by itself.""
 
 import json
 
-BAR_JS = r"""(title, answer, focus, last) => {
+BAR_JS = r"""(title, answer, focus, last, unfold) => {
   document.querySelectorAll("[data-chartbot-bar],[data-agent-pointer]").forEach(old => old.remove());  // the agent's pointer is not needed now
   const make = (tag, className, text = "") => { const node = document.createElement(tag); node.className = className; node.textContent = text; return node; };
   const host = document.createElement("div"); host.dataset.chartbotBar = ""; host.popover = "manual";
@@ -50,7 +50,7 @@ BAR_JS = r"""(title, answer, focus, last) => {
   for (const kind of ["keydown", "keypress", "keyup"]) root.addEventListener(kind, e => e.stopPropagation()); // the website's shortcuts stay quiet
   form.addEventListener("submit", e => e.preventDefault());
   kinds.append(about, fresh, make("span", ""), show); line.append(box, start); form.append(kinds, line);
-  if (location.href === "about:blank") { card.hidden = false; show.setAttribute("aria-expanded", "true"); } // nothing else to look at
+  if (unfold || location.href === "about:blank") { card.hidden = false; show.setAttribute("aria-expanded", "true"); } // nothing else to look at
   root.append(card, problem, form); document.documentElement.append(host); host.showPopover();
   if (focus) box.focus();
   globalThis.chartbotBar = {
@@ -61,5 +61,5 @@ BAR_JS = r"""(title, answer, focus, last) => {
 }"""
 
 
-def bar_script(title: str, answer: str, last: str, focus: bool) -> str:
-    return f"({BAR_JS})({json.dumps(title)}, {json.dumps(answer.strip())}, {json.dumps(focus)}, {json.dumps(last)})"
+def bar_script(title: str, answer: str, last: str, unfold: bool, focus: bool) -> str:
+    return f"({BAR_JS})({json.dumps(title)}, {json.dumps(answer.strip())}, {json.dumps(focus)}, {json.dumps(last)}, {json.dumps(unfold)})"

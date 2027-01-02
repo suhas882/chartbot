@@ -4,6 +4,7 @@ import base64
 import json
 import re
 from typing import Annotated, Any, Callable, Dict, List, Optional
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import StructuredTool
@@ -87,6 +88,7 @@ class Finish(Step):
 
 class Plan(BaseModel):
     steps: List[str] = Field(min_length=1, max_length=7, description="Short steps in order, each under 12 words.")
+    needs_web: bool = Field(True, description="False if thinking, calculating, writing or what the user wrote is enough. True if something has to be looked up or done on a website.")
 
 
 class FoundEvent(BaseModel):
@@ -106,6 +108,9 @@ ON_PAGE = {"browser_read_page", "browser_screenshot", "browser_click", "browser_
 WITH_EVENTS = {"compare_events", "calculate_budget"}
 PAGE_ACTIONS = {"browser_navigate", "browser_click", "browser_type", "browser_scroll"}
 ABOUT_CHARTBOT = re.compile(r"\b(?:chartbot|demo|catalogue|catalog)\b", re.IGNORECASE)
+NO_RESULTS = "error displaying these results"
+SEARCH_PAGE = re.compile(r"(?:duckduckgo\.com|bing\.com/search)", re.IGNORECASE)
+SEARCH_BLOCKED = "Web search asks for a human check, which the agent does not bypass. Do not search the web again in this task: open a well-known website for it and use that website's own search, or answer what you can."
 NOT_OURS = re.compile(r"(?:https?://)?(?:www\.)?chartbot\.[a-z]", re.IGNORECASE)  # models guess this address for Chartbot's own site
 LABELS = {
     "browser_navigate": "Opening a website", "browser_read_page": "Reading the page", "browser_screenshot": "Looking at the page",
@@ -220,10 +225,23 @@ class Toolbox:
         other = "" if self.general else found_events.wrong_city(url, f"{self._state['task']}\n{self._state.get('background') or ''}")
         if other:
             raise ValueError(f"That page lists events in {other.title()}, which the user did not ask for. Open the page for the user's own city.")
-        page = self._ctx.browser.navigate(url)
+        if self._ctx.search_blocked and SEARCH_PAGE.search(url):
+            raise BrowserError(SEARCH_BLOCKED)
+        page = self._ctx.browser.navigate(self._search_address(url))
+        if "duckduckgo.com" in page["url"] and NO_RESULTS in self._ctx.browser.observe()["text"]:
+            self._ctx.other_search = True  # it will not work for the next search either
+            page = self._ctx.browser.navigate(self._search_address(url))
+        if SEARCH_PAGE.search(page["url"]) and self._ctx.browser.observe()["human_check"]:
+            self._ctx.search_blocked = True
+            raise BrowserError(SEARCH_BLOCKED)
         if page["status"] >= 400:
             raise BrowserError(f"The site answered with error {page['status']} for {page['url']}.")
         return f"Opened “{page['title']}” at {page['url']}"
+
+    def _search_address(self, url: str) -> str:
+        """DuckDuckGo sometimes stops showing results. Bing then answers the same search."""
+        words = parse_qs(urlsplit(url).query).get("q")
+        return f"https://www.bing.com/search?{urlencode({'q': words[0]})}" if self._ctx.other_search and "duckduckgo.com" in url and words else url
 
     def _read(self, find: str = "") -> str:
         page = self._ctx.browser.observe()

@@ -235,7 +235,7 @@ class TaskRunner:
                 ctx.check_stop()
                 request = Command(resume=run.choice)
             if browser.window and browser.is_open and not browser.handed_over and not browser.window_closed:
-                browser.offer_next("Task completed" if result.get("completed") else "This is how far the agent got", result.get("answer", ""), run.task)
+                browser.offer_next("Task completed" if result.get("completed") else "This is how far the agent got", result.get("answer", ""), run.task, not result.get("log"))
                 keep = True
             status = "completed"
             run.report("done", "Task completed" if result.get("completed") else "Finished, but not everything could be done", ok=bool(result.get("completed")))

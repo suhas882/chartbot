@@ -76,6 +76,6 @@ def at_payment(page: Dict[str, Any]) -> bool:
 
 
 HUMAN_CHECK = re.compile(
-    r"verify (?:that )?you(?:'|’)?(?: a)?re (?:a )?human|are you a robot|not a robot|unusual traffic|checking your browser|"
+    r"verify (?:that )?you(?:'|’)?(?: a)?re (?:a )?human|are you a robot|not a robot|solve the challenge below|unusual traffic|checking your browser|"
     r"security check|just a moment|press (?:and|&) hold|enable javascript and cookies to continue|access denied|attention required",
     re.IGNORECASE)

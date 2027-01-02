@@ -60,6 +60,39 @@ def test_event_tasks_and_their_follow_ups_stay_as_they_were(runner, window, site
     assert "events in India" in model.requests[0][0]["content"] and "Robot Night" not in model.requests[-1][-1]["content"].split("ITEMS COLLECTED")[-1].split("PREVIOUS")[0]
 
 
+def test_a_task_that_needs_no_website_opens_none(runner, window, site):
+    answer = "Save ₹7,000 a month: ₹45,000 − ₹10,000 = ₹35,000 in 5 months, so ₹17,000 after one and ₹24,000 after two."
+    tasks, model = runner(call("make_plan", steps=["Calculate", "Explain"], needs_web=False), done(answer))
+    run = go(tasks, site, "I have ₹10,000 and want a laptop for ₹45,000 in 5 months. How much must I save?")
+    reply(tasks, run, "control")
+    view = wait(tasks, run)
+    assert view["completed"] and view["answer"] == answer and not view["warnings"] and view["summary"]["actions"] == 0 and not window[0].is_open
+    assert len(model.requests) == 2 and "This task needs no website" in model.requests[1][0]["content"]
+    assert any(e["title"] == "No website is needed" for e in view["events"])
+
+
+def test_simple_sums_are_accepted_and_invented_prices_are_not(runner, window, site):
+    tasks, _ = runner(plan(), call("browser_navigate", url=f"{site}/solar"), done("You are ₹1,000 short of ₹6,000, and a phone costs ₹8,123."), done("You are ₹1,000 short of ₹6,000, and a phone costs ₹8,123."))
+    run = go(tasks, site, "I have ₹5,000, spend ₹2,000 on food and ₹4,000 on a phone. How much is missing to buy both, if it is ₹6,000 in all?")
+    reply(tasks, run, "control")
+    assert wait(tasks, run)["warnings"] == ["₹8,123 did not come from any page or tool."]
+
+
+def test_another_search_engine_takes_over(monkeypatch):
+    from types import SimpleNamespace
+    from app.agent.task_tools import Toolbox
+    opened = []
+    browser = SimpleNamespace(own_url="", is_own=lambda u: False, navigate=lambda u: opened.append(u) or {"url": u, "title": "t", "status": 200},
+                              observe=lambda: {"text": "Sorry, we ran into an error displaying these results. Click here to try again.", "human_check": len(opened) > 3})
+    box = Toolbox(SimpleNamespace(browser=browser, mcp_tools=[], other_search=False, search_blocked=False), {"task": "x", "general": True})
+    box._navigate("https://duckduckgo.com/?q=saving+tips"), box._navigate("https://duckduckgo.com/?q=more")
+    assert opened == ["https://duckduckgo.com/?q=saving+tips", "https://www.bing.com/search?q=saving+tips", "https://www.bing.com/search?q=more"]
+    for words in ("third", "fourth"):  # a human check is never worked around, and the search is not tried again
+        with pytest.raises(Exception, match="does not bypass"):
+            box._navigate(f"https://duckduckgo.com/?q={words}")
+    assert len(opened) == 4
+
+
 def test_what_is_about_events():
     for text, events in {"Find AI events in Chennai": True, "Book two seats": True, "Which concert is first?": True, "Find three laptops under ₹60,000": False,
                          "Trains from Chennai to Bengaluru on Friday": False, "Find data science internships": False}.items():

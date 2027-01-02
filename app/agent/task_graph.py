@@ -46,6 +46,7 @@ class TaskStopped(Exception):
 
 class TaskState(TypedDict, total=False):
     task: str
+    thinking: bool  # nothing has to be looked up, so no website is opened
     follow_up: bool  # the user said that this is about the previous result
     background: str  # result of the previous task in this conversation
     plan: List[str]
@@ -83,6 +84,8 @@ class TaskContext:
     show_picture: Callable[..., None]  # show_picture(picture or None, url="", caption="", box=None)
     stopped: Callable[[], bool]
     deadline: float
+    other_search: bool = False  # DuckDuckGo shows no results, so Bing is used
+    search_blocked: bool = False  # the search engine asks for a human check
     paused_until: Dict[str, float] = field(default_factory=dict)
 
     def check_stop(self) -> None:
@@ -146,7 +149,14 @@ PLAN_ANYTHING = """You plan tasks for an agent that uses a web browser, for a us
 The agent can search the web, open websites, read and click pages, collect things from them, take notes, compare prices and calculate budgets.
 Call make_plan with 2 to 7 short steps that lead to the user's goal. Include only what the user asked for. Say what to do, without tool names.
 Start with the website the user names. Otherwise start with a well-known website for this kind of task{or_search}.
+Set needs_web to false if the task needs no website: calculations, logic, explaining, planning, writing, questions about what the user wrote, and things nobody can know yet. Then the steps are parts of the answer. If only some parts need a website, set it to true and plan steps only for those parts.
 Never plan to sign in, pay or create accounts. The user does those parts."""
+
+THINK_RULES = """You are the assistant of Chartbot, for a user in India. Today is {today}.
+This task needs no website. Call finish_task with the complete answer now.
+- Do every part of the task, in the order and number asked for. Check calculations before you write them.
+- Say what cannot be known. Never invent facts, sources or links, and never say that you looked something up.
+- Give the result and short reasons, in clear headings or lists, without thinking aloud."""
 
 ANYTHING_RULES = """You are an agent that does tasks in a web browser, step by step, for a user in India. Today is {today}.
 Choose exactly one tool call that moves the task forward.
@@ -155,6 +165,7 @@ Choose exactly one tool call that moves the task forward.
 - When a page lists things to choose from (products, jobs, trains, courses), call extract_event_details without ids to collect them: see ITEMS COLLECTED. Then compare_events ranks chosen ids by price and checks a budget.
 - When a page answers the task in its text, call take_note with the facts before you open another page. Only your notes and collected items are remembered.
 - Use browser_read_page to read more of a long page or to find words in it.
+- Look up only what you cannot answer by thinking or calculating, and do the rest yourself. Do not search twice for the same thing: open a result instead.
 - If something fails, do not repeat it. Try another element, page or website. If a website blocks you or asks for a human check, use another one.
 - Never invent facts, prices, dates or links. Never enter passwords, codes or card details.
 - Buttons that buy, book, pay, send, post or submit ask the user on their own. Use them only if the task asks for it. If the user rejects something, do not try it again.
@@ -165,7 +176,7 @@ SEARCH = "- To search the web, open https://duckduckgo.com/?q=your+words with br
 NO_SEARCH = """- Web search engines refuse this browser, so do not open them. Go straight to a website and use its own search, with your words in the address:
   shopping https://www.flipkart.com/search?q=laptop or https://www.amazon.in/s?k=laptop, internships https://internshala.com/internships/data-science-internship/, facts https://en.wikipedia.org/w/index.php?search=solar+power+india, courses https://www.coursera.org/search?query=python, software https://github.com/search?q=chatbot&type=repositories, news https://www.bbc.com/search?q=india. For other tasks use a website you know."""
 
-FOLLOW_UP = ("THE USER IS ASKING ABOUT THE RESULT BELOW. Answer from it, from what was collected and from the open page. "
+FOLLOW_UP = ("THE USER IS ASKING ABOUT THE RESULT BELOW. Answer the new task itself and do not repeat the result. Answer from it, from what was collected and from the open page. "
              "If they are enough, finish at once, without a new search. Open another page only for something they do not tell.")
 
 REASON_RULES = """You are the browser agent of Chartbot, working on a task step by step. Today is {today}.
@@ -234,7 +245,7 @@ def _suggestion(state: TaskState) -> str:
     if state.get("general"):
         if not state.get("page"):
             return "open the website the task names, a well-known one for this task, or " + ("a web search at https://duckduckgo.com/?q=..." if state.get("can_search") else "a website's own search page. Web search engines do not work here.")
-        if "duckduckgo.com" in state["page"]["url"]:
+        if re.search(r"duckduckgo\.com|bing\.com/search", state["page"]["url"]):
             return "open the result that fits the task best."
         if not events and not state.get("notes"):
             return "if this page lists things to choose from, collect them with extract_event_details. If its text answers the task, take_note. Otherwise open another page."
@@ -277,6 +288,12 @@ def _briefing(state: TaskState) -> str:
 
 def _numbers(text: str) -> List[int]:
     return [int(float(n)) for n in re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d)", "", text)) if float(n) < 1e9]
+
+
+def _calculated(price: str, given: str) -> bool:
+    """Whether an amount follows from two numbers the user gave, such as what is left of a budget."""
+    amount, numbers = _numbers(price)[0], list(dict.fromkeys(n for n in _numbers(given) if n))[:40]
+    return any(amount in (a + b, a - b, a * b) or a % b == 0 and amount == a // b for a in numbers for b in numbers)
 
 
 def _links(text: str) -> List[str]:
@@ -388,12 +405,17 @@ def planner(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
         request += f"\n\nThis plan is not working: {state['plan']}\nTried so far:\n{tried}\n\nPlan the rest in a different way."
     reply = ctx.ask([SystemMessage((PLAN_ANYTHING if state.get("general") else PLAN_RULES).format(today=today_label(), or_search=", or with a web search" if state.get("can_search") else ". Web search engines cannot be used", tools=", ".join(t.tool.name for t in ctx.mcp_tools) or "none")),
                      HumanMessage(request)], [make_plan])
-    steps = next((c["args"].get("steps") for c in reply.tool_calls if c["name"] == "make_plan"), None)
+    asked = next((c["args"] for c in reply.tool_calls if c["name"] == "make_plan"), {})
+    steps = asked.get("steps")
     if not isinstance(steps, list):  # small models sometimes write the list instead of calling the tool
         steps = re.findall(r"^\s*(?:\d+[.)]|[-*])\s+(.+)$", str(reply.content), re.MULTILINE)
     steps = [" ".join(str(s).split())[:140] for s in steps if str(s).strip()][:7] or ["Find the information", "Give the answer"]
     ctx.report("plan_ready", "Plan ready", "\n".join(steps))
-    return {"plan": steps, "current": 1, "failures": 0, "replans": state["replans"] + (not first)}
+    # A follow-up may need the page that is open, so there the agent decides with that in view.
+    thinking = first and bool(state.get("general")) and not state.get("follow_up") and str(asked.get("needs_web", True)).lower() == "false"
+    if thinking:
+        ctx.report("note", "No website is needed", "Answering by thinking and calculating", True)
+    return {"thinking": thinking, "plan": steps, "current": 1, "failures": 0, "replans": state["replans"] + (not first)}
 
 
 def observe(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
@@ -457,13 +479,14 @@ def reason(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     ctx.check_stop()
     toolbox = Toolbox(ctx, state)
     final = _out_of_budget(state, ctx) or _going_in_circles(state)
-    tools = [toolbox.tools["finish_task"]] if final else [t for t in toolbox.offered() if t.name not in _failing(state)]
-    ctx.report("think", "Writing up what was found" if final else "Deciding the next step")
-    briefing = _briefing(state)
+    thinking = bool(state.get("thinking"))
+    tools = [toolbox.tools["finish_task"]] if final or thinking else [t for t in toolbox.offered() if t.name not in _failing(state)]
+    ctx.report("think", "Writing up what was found" if final else "Writing the answer" if thinking else "Deciding the next step")
+    briefing = f"TASK: {state['task']}\n\nLAST RESULT: {(state.get('outcome') or {}).get('result', 'none')}" if thinking else _briefing(state)
     if final:
         briefing += "\n\nNo more steps are possible. Call finish_task now with what you have, completed=false if something is missing."
     tools = [_tool_spec(t, state) for t in tools]
-    messages: List[BaseMessage] = [SystemMessage((ANYTHING_RULES if state.get("general") else REASON_RULES).format(today=today_label(), own=ctx.browser.own_url or "not known", examples=example_lists(f"{state['task']}\n{state.get('background') or ''}"), search=SEARCH if state.get("can_search") else NO_SEARCH) + (WINDOW_RULES if ctx.browser.window else "")), HumanMessage(briefing)]
+    messages: List[BaseMessage] = [SystemMessage(THINK_RULES.format(today=today_label()) if thinking else (ANYTHING_RULES if state.get("general") else REASON_RULES).format(today=today_label(), own=ctx.browser.own_url or "not known", examples=example_lists(f"{state['task']}\n{state.get('background') or ''}"), search=SEARCH if state.get("can_search") else NO_SEARCH) + (WINDOW_RULES if ctx.browser.window else "")), HumanMessage(briefing)]
     offered = {t["function"]["name"] for t in tools}
     for attempt in range(3):  # small models sometimes write a tool call that cannot be read, or that arrives as text or as nothing
         reply = ctx.ask(messages, [] if final and attempt else tools)
@@ -678,13 +701,17 @@ def review(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     ctx.report("review", "Verifying the final answer")
     done = [a for a in state["approvals"] if a.get("worked")]
     prices = unsupported_prices(re.sub(r"\b(?:Rs\.?|INR)\s*(?=\d)", "₹", answer), [" ".join(map(str, state["known"])), state["task"], state.get("background", "")])
+    if state.get("thinking"):
+        prices = []  # calculated, not looked up
+    elif state.get("general"):
+        prices = [p for p in prices if not _calculated(p, f"{state['task']} {state.get('background', '')}")]
     known_links = {u.rstrip("/") for u in [*state["links"], *_links(state.get("background", "")), *_links(state["task"])]}
     known_links |= {"/" + u.split("/", 3)[3] for u in known_links if u.count("/") > 2 and ctx.browser.is_own(u)}  # own pages may be named without the site
     links = [u for u in _links(answer) if u.rstrip("/") not in known_links]
     problems = []
     if not answer:
         problems.append("the answer is empty")
-    elif not any(e["ok"] for e in state["log"]) and not state["completed"] and not _out_of_budget(state, ctx):
+    elif not state.get("thinking") and not any(e["ok"] for e in state["log"]) and not state["completed"] and not _out_of_budget(state, ctx):
         problems.append("nothing has worked yet and there are steps left, so open another website")
     if prices:
         problems.append(f"{', '.join(prices)} did not come from any page or tool")
@@ -781,6 +808,6 @@ RECURSION_LIMIT = (MAX_STEPS + 4) * 8
 
 
 def first_state(task: str, background: str = "", events: Optional[List[Dict[str, Any]]] = None, general: bool = False, can_search: bool = False, follow_up: bool = False) -> TaskState:
-    return {"task": task, "background": background, "follow_up": follow_up, "general": general, "can_search": can_search, "notes": [], "events": events or [], "earlier_events": len(events or []), "log": [], "known": sorted(set(_numbers(_event_lines(events or [], 100)))),
+    return {"task": task, "background": background, "follow_up": follow_up, "thinking": False, "general": general, "can_search": can_search, "notes": [], "events": events or [], "earlier_events": len(events or []), "log": [], "known": sorted(set(_numbers(_event_lines(events or [], 100)))),
             "links": _links(_event_lines(events or [], 100)), "approvals": [], "steps_used": 0, "failures": 0, "replans": 0, "corrected": 0,
             "warnings": [], "completed": False, "page": None, "outcome": None, "call": None, "decision": ""}

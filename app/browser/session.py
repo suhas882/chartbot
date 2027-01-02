@@ -195,7 +195,7 @@ class BrowserSession:
         self._worker = ThreadPoolExecutor(1, thread_name_prefix="agent-browser")
         self._playwright = self._browser = self._context = self._page = self._proxy = None
         self._light = False
-        self._offer, self._bars = ("", "", ""), {}  # the answer shown with the bar, and for each page its connection and world
+        self._offer, self._bars = ("", "", "", False), {}  # the answer shown with the bar, and for each page its connection and world
         self._kept: Optional[Dict[str, Any]] = None
         self._old_pages: List[Any] = []
         self._seen: Dict[int, Dict[str, Any]] = {}
@@ -262,10 +262,10 @@ class BrowserSession:
     def take_back(self) -> None:
         self.handed_over = False
 
-    def offer_next(self, title: str, answer: str, last: str) -> None:
-        """Put a search bar for the next task over the website. See next_bar.py for why the website cannot use it."""
+    def offer_next(self, title: str, answer: str, last: str, unfold: bool = False) -> None:
+        """Put a search bar for the next task over the website, with the answer unfolded if no page shows it. See next_bar.py for why the website cannot use it."""
         self.handed_over = True  # the user may use the window meanwhile
-        self._offer, self._bars = (title, answer, last), {}
+        self._offer, self._bars = (title, answer, last, unfold), {}
         self._run(self._next_task)
 
     def next_task(self) -> Optional[Dict[str, str]]:
