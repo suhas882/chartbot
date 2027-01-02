@@ -188,13 +188,14 @@ class BrowserSession:
     def __init__(self, own_url: str = "", allowed_sites: Optional[List[str]] = None, window: Optional[bool] = None):
         self.window = window_mode() if window is None else window
         self.handed_over = False  # the user is using the window
+        self.is_blank = False  # open, but without a page that matters for the task
         self._pointer = (VIEWPORT["width"] // 2, VIEWPORT["height"] // 2)
         self.own_url = own_url.rstrip("/")
         self._allowed_sites = allowed_sites_from_env() if allowed_sites is None else allowed_sites
         self._worker = ThreadPoolExecutor(1, thread_name_prefix="agent-browser")
         self._playwright = self._browser = self._context = self._page = self._proxy = None
         self._light = False
-        self._offer, self._bars = ("", ""), {}  # the answer shown with the bar, and for each page its connection and world
+        self._offer, self._bars = ("", "", ""), {}  # the answer shown with the bar, and for each page its connection and world
         self._kept: Optional[Dict[str, Any]] = None
         self._old_pages: List[Any] = []
         self._seen: Dict[int, Dict[str, Any]] = {}
@@ -261,23 +262,23 @@ class BrowserSession:
     def take_back(self) -> None:
         self.handed_over = False
 
-    def offer_next(self, title: str, answer: str) -> None:
+    def offer_next(self, title: str, answer: str, last: str) -> None:
         """Put a search bar for the next task over the website. See next_bar.py for why the website cannot use it."""
         self.handed_over = True  # the user may use the window meanwhile
-        self._offer, self._bars = (title, answer), {}
+        self._offer, self._bars = (title, answer, last), {}
         self._run(self._next_task)
 
-    def next_task(self) -> str:
-        """What the user typed in the bar, once. Also puts the bar on pages that the user opened since."""
+    def next_task(self) -> Optional[Dict[str, str]]:
+        """What the user typed in the bar, once: `task`, and `about`, which is "about" the last result or "new". Also puts the bar on pages that the user opened since."""
         return self._run(self._next_task)
 
     def say_in_bar(self, message: str) -> None:
         self._run(lambda: self._in_bar(self._page, f"chartbotBar.problem({json.dumps(message)})"))
 
-    def carry_on(self, allowed_sites: Optional[List[str]]) -> None:
-        """Use this window for another task, from the page in which the user typed it."""
+    def carry_on(self, allowed_sites: Optional[List[str]], new: bool = False) -> None:
+        """Use this window for another task, from the page in which the user typed it. A new task starts from an empty page."""
         self._allowed_sites = allowed_sites_from_env() if allowed_sites is None else allowed_sites
-        self._run(self._remove_bars)
+        self._run(self._remove_bars, new)
         self.handed_over = self._form_allowed = self._form_blocked = False
 
     def is_own(self, url: str) -> bool:
@@ -382,21 +383,24 @@ class BrowserSession:
         except PlaywrightError:
             pass  # still loading or just closed; the next look tries again
 
-    def _next_task(self) -> str:
+    def _next_task(self) -> Optional[Dict[str, str]]:
         for page in list(self._context.pages):
             if not self._in_bar(page, "chartbotBar.here()"):
                 self._put_bar(page)
             task = self._in_bar(page, "chartbotBar.take()")
             if task:
                 self._page = page
-                return str(task)
-        return ""
+                return task
+        return None
 
-    def _remove_bars(self) -> None:
+    def _remove_bars(self, new: bool) -> None:
         for page in list(self._bars):
             self._in_bar(page, "chartbotBar.remove()")
         self._bars = {}
         self._page.bring_to_front()
+        if new:
+            self._page.goto("about:blank")
+            self.is_blank = True
 
     def _show(self, label: str = "", turn: str = "") -> None:
         from playwright.sync_api import Error as PlaywrightError
@@ -489,6 +493,7 @@ class BrowserSession:
                 if attempt == 2 or re.search(r"NAME_NOT_RESOLVED|TUNNEL_CONNECTION|ABORTED|CERT_", str(e)):
                     raise BrowserError(f"Could not open {url}: {_short(e)}") from None
                 self._page.wait_for_timeout(1000)
+        self.is_blank = False
         self._settle()
         self._check_landing()
         status = response.status if response else 200

@@ -103,7 +103,8 @@ If a website needs you to sign in, you do that part in the window and the agent 
 the task. The window has an empty profile, so your own tabs and accounts stay out of reach.
 
 When a task is done the window stays open for up to 30 minutes. A small search bar over the website takes the next
-task and shows the last answer on request. The website itself cannot reach the bar. The task starts right away in the same window and remembers the last answer. A task started on Chartbot's page opens a new window and
+task and shows the last answer on request. The website itself cannot reach the bar. In the bar you choose
+**About this** (a question about the last answer or the open page) or **New task** (the last one is left behind). The task starts right away in the same window and remembers the last answer. A task started on Chartbot's page opens a new window and
 closes the waiting one. After a payment the window closes when you say you are finished.
 
 Payment pages are recognised by English button names and card fields. Fields inside another website's frame cannot be seen, so there the

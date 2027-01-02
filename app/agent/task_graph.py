@@ -46,6 +46,7 @@ class TaskStopped(Exception):
 
 class TaskState(TypedDict, total=False):
     task: str
+    follow_up: bool  # the user said that this is about the previous result
     background: str  # result of the previous task in this conversation
     plan: List[str]
     current: int  # number of the plan step being worked on
@@ -164,6 +165,9 @@ SEARCH = "- To search the web, open https://duckduckgo.com/?q=your+words with br
 NO_SEARCH = """- Web search engines refuse this browser, so do not open them. Go straight to a website and use its own search, with your words in the address:
   shopping https://www.flipkart.com/search?q=laptop or https://www.amazon.in/s?k=laptop, internships https://internshala.com/internships/data-science-internship/, facts https://en.wikipedia.org/w/index.php?search=solar+power+india, courses https://www.coursera.org/search?query=python, software https://github.com/search?q=chatbot&type=repositories, news https://www.bbc.com/search?q=india. For other tasks use a website you know."""
 
+FOLLOW_UP = ("THE USER IS ASKING ABOUT THE RESULT BELOW. Answer from it, from what was collected and from the open page. "
+             "If they are enough, finish at once, without a new search. Open another page only for something they do not tell.")
+
 REASON_RULES = """You are the browser agent of Chartbot, working on a task step by step. Today is {today}.
 Choose exactly one tool call that moves the task forward.
 - Real events are on websites such as {examples}. Put the user's own city and topic in the address. AllEvents uses topics such as technology, artificial-intelligence, music, business and art, and writes bangalore for Bengaluru.
@@ -223,6 +227,8 @@ def _page_lines(page: Dict[str, Any], collected: bool, longer: bool = False) -> 
 def _suggestion(state: TaskState) -> str:
     """The usual next move. The model may choose differently."""
     used = {e["tool"] for e in state["log"] if e["ok"]}
+    if state.get("follow_up") and not state["log"]:
+        return "if the previous result, the collected things or the open page answer this, call finish_task now. Otherwise look up only what is missing."
     events = state.get("events") or []
     if state.get("general"):
         if not state.get("page"):
@@ -248,7 +254,7 @@ def _briefing(state: TaskState) -> str:
     done = "\n".join(f"- {'OK' if e['ok'] else 'FAILED'}: {e['label']}: {e['note'][:140]}" for e in state["log"][-10:])
     parts = [f"TASK: {state['task']}"]
     if state.get("background"):
-        parts.append(f"PREVIOUS TASK IN THIS CONVERSATION: {state['background'][:700]}")
+        parts.append(f"{FOLLOW_UP}\n{state['background'][:2000]}" if state.get("follow_up") else f"PREVIOUS TASK IN THIS CONVERSATION: {state['background'][:700]}")
     parts += [f"PLAN:\n{plan}", f"DONE SO FAR:\n{done or '- nothing yet'}"]
     if state.get("events"):
         parts.append(f"{'ITEMS' if state.get('general') else 'EVENTS'} COLLECTED:\n{_event_lines(state['events'], budget=budget_in(state['task']))}")
@@ -371,7 +377,7 @@ def planner(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     ctx.report("plan", "Creating execution plan" if first else "Changing the plan, because it isn’t working")
     request = f"TASK: {state['task']}"
     if state.get("background"):
-        request += f"\n\nPrevious task in this conversation: {state['background'][:700]}"
+        request += f"\n\n{FOLLOW_UP}\n{state['background'][:2000]}" if state.get("follow_up") else f"\n\nPrevious task in this conversation: {state['background'][:700]}"
     if not first:
         tried = "\n".join(f"- {'OK' if e['ok'] else 'FAILED'}: {e['label']}: {e['note'][:160]}" for e in state["log"][-10:])
         request += f"\n\nThis plan is not working: {state['plan']}\nTried so far:\n{tried}\n\nPlan the rest in a different way."
@@ -389,6 +395,8 @@ def observe(state: TaskState, runtime: Runtime[TaskContext]) -> TaskState:
     """Look at the current page: its text, what can be clicked or filled in, and a screenshot."""
     ctx = runtime.context
     ctx.check_stop()
+    if ctx.browser.is_blank:
+        return {"page": None}
     if not ctx.browser.is_open:
         if not state.get("page"):
             return {}
@@ -767,7 +775,7 @@ def build_task_graph(checkpointer: Any):
 RECURSION_LIMIT = (MAX_STEPS + 4) * 8
 
 
-def first_state(task: str, background: str = "", events: Optional[List[Dict[str, Any]]] = None, general: bool = False, can_search: bool = False) -> TaskState:
-    return {"task": task, "background": background, "general": general, "can_search": can_search, "notes": [], "events": events or [], "earlier_events": len(events or []), "log": [], "known": sorted(set(_numbers(_event_lines(events or [], 100)))),
+def first_state(task: str, background: str = "", events: Optional[List[Dict[str, Any]]] = None, general: bool = False, can_search: bool = False, follow_up: bool = False) -> TaskState:
+    return {"task": task, "background": background, "follow_up": follow_up, "general": general, "can_search": can_search, "notes": [], "events": events or [], "earlier_events": len(events or []), "log": [], "known": sorted(set(_numbers(_event_lines(events or [], 100)))),
             "links": _links(_event_lines(events or [], 100)), "approvals": [], "steps_used": 0, "failures": 0, "replans": 0, "corrected": 0,
             "warnings": [], "completed": False, "page": None, "outcome": None, "call": None, "decision": ""}

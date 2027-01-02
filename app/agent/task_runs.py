@@ -103,18 +103,21 @@ class TaskRunner:
 
     # ---- Requests ----
 
-    def start(self, task: str, conversation_id: str, own_url: str, any_website: bool = False, browser: Optional[BrowserSession] = None) -> TaskRun:
-        """`browser` is the window in which the user typed this task, which is then used again."""
+    def start(self, task: str, conversation_id: str, own_url: str, any_website: bool = False, browser: Optional[BrowserSession] = None, about: str = "") -> TaskRun:
+        """`browser` is the window in which the user typed this task, which is then used again. There the user also says whether it is
+        "about" the last result or "new". Without that, the last result is only background."""
         clean, _ = PIIScrubber.scrub(task.strip())
         last = next((r for r in reversed(self._runs.values()) if r.conversation_id == conversation_id and r.status == "completed"), None)
-        previous = self.graph.get_state(_config(last.id)).values if last else {}
+        previous = self.graph.get_state(_config(last.id)).values if last and about != "new" else {}
         background = f"{previous['task']}\nResult: {previous['answer']}" if previous.get("answer") else ""
         was_general = bool(previous.get("general"))
         general = (any_task() or bool(agent_code())) and not about_events(clean, before=not was_general if previous else None)
+        if about == "about" and previous:
+            general = was_general  # it stays the same kind of task, whatever words are used
         if general and not any_task() and not any_website:
             raise CodeNeeded("This task is not about events, so it needs the access code. Event tasks work without one.")
         run = TaskRun(str(uuid4()), clean, conversation_id)
-        self._launch(run, first_state(clean, background, previous.get("events") if was_general == general else None, general, window_mode()), own_url, browser)
+        self._launch(run, first_state(clean, background, previous.get("events") if was_general == general else None, general, window_mode(), about == "about" and bool(background)), own_url, browser)
         return run
 
     def _launch(self, run: TaskRun, start: Any, own_url: str, browser: Optional[BrowserSession] = None) -> None:
@@ -158,7 +161,7 @@ class TaskRunner:
                 "frames": [{k: v for k, v in f.items() if k != "picture"} for f in run.frames],
                 "found": [{k: e.get(k) for k in ("name", "date", "price", "currency", "url", "details")} for e in spread(_new_events(values), 30)],
                 "plan": values.get("plan", []), "current": values.get("current", 1), "answer": values.get("answer", "") if finished else "",
-                "completed": bool(values.get("completed")) if finished else False, "warnings": values.get("warnings", []) if finished else [], "window": run.window, "window_open": run.window_open, "next_run": run.next_id, "general": bool(values.get("general")),
+                "completed": bool(values.get("completed")) if finished else False, "warnings": values.get("warnings", []) if finished else [], "window": run.window, "window_open": run.window_open, "next_run": run.next_id, "follow_up": bool(values.get("follow_up")), "general": bool(values.get("general")),
                 "summary": _summary(values),
             }
 
@@ -199,8 +202,9 @@ class TaskRunner:
             return run.stop.is_set() or browser.window_closed
         try:
             if used:
-                browser.carry_on([] if general else None)
-                run.report("approval", "You gave this task in the window", "The agent carries on there", True)
+                follow_up = bool(start.get("follow_up"))
+                browser.carry_on([] if general else None, not follow_up)
+                run.report("approval", "You asked about the last result" if follow_up else "You gave a new task", "It uses the last answer and the open page" if follow_up else "The last result is left behind", True)
             elif browser.window:
                 question = {"kind": "control", "title": run.task, "url": "", "details": "A new browser window opens on this computer. The agent moves, clicks and types "
                             "in it by itself, chooses tickets and seats, and stops at the payment page for you. It cannot reach your own tabs or accounts. "
@@ -231,7 +235,7 @@ class TaskRunner:
                 ctx.check_stop()
                 request = Command(resume=run.choice)
             if browser.window and browser.is_open and not browser.handed_over and not browser.window_closed:
-                browser.offer_next("Task completed" if result.get("completed") else "This is how far the agent got", result.get("answer", ""))
+                browser.offer_next("Task completed" if result.get("completed") else "This is how far the agent got", result.get("answer", ""), run.task)
                 keep = True
             status = "completed"
             run.report("done", "Task completed" if result.get("completed") else "Finished, but not everything could be done", ok=bool(result.get("completed")))
@@ -263,11 +267,11 @@ class TaskRunner:
         end, passed_on = time.monotonic() + HANDOVER_SECONDS, False
         try:
             while time.monotonic() < end and not any(r.status in ACTIVE for r in list(self._runs.values())) and browser.idle(0.3):
-                task = browser.next_task()
-                if len(task) < 3:
+                given = browser.next_task()
+                if not given or len(given["task"]) < 3:
                     continue
                 try:
-                    run.next_id = self.start(task, run.conversation_id, own_url, browser=browser).id
+                    run.next_id = self.start(given["task"][:1000], run.conversation_id, own_url, browser=browser, about=given["about"]).id
                     passed_on = True
                     return
                 except RunProblem as e:

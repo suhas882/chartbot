@@ -160,6 +160,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function show(run) {
     run.events.forEach(addEvent); seen += run.events.length;
     $("agentStatus").textContent = LABELS[run.status]; $("agentStatus").dataset.status = run.status; $("agentActivity").textContent = run.activity;
+    $("agentTaskShown").textContent = `${run.follow_up ? "About the last result: " : ""}${run.task}`;
     showPlan(run.plan, run.current, run.status); showApproval(run.approval);
     running = run.status === "running" || run.status === "waiting_approval"; if (run.window) showWindow(run); else addFrames(run.frames); showFound(run);
     if (!running) $("agentLast").textContent = "";
